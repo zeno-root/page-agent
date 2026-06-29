@@ -2,6 +2,13 @@ import type { AgentActivity, AgentStatus, ExecutionResult, HistoricalEvent } fro
 
 export type Execute = (task: string, config: ExecuteConfig) => Promise<ExecutionResult>
 
+export interface PlatformAppearanceConfig {
+	themeMode?: 'dark' | 'light' | 'system'
+	resolvedTheme?: 'dark' | 'light'
+	tokensVersion?: string
+	tokens?: { brand?: string; brand2?: string; accent?: string }
+}
+
 export interface ExecuteConfig {
 	baseURL: string
 	model: string
@@ -25,6 +32,7 @@ export interface ExecuteConfig {
 	onStatusChange?: (status: AgentStatus) => void
 	onActivity?: (activity: AgentActivity) => void
 	onHistoryUpdate?: (history: HistoricalEvent[]) => void
+	appearance?: PlatformAppearanceConfig
 }
 
 export default defineUnlistedScript(() => {
@@ -101,6 +109,7 @@ export default defineUnlistedScript(() => {
 						systemInstruction: config.systemInstruction,
 						includeInitialTab: config.includeInitialTab,
 						experimentalIncludeAllTabs: config.experimentalIncludeAllTabs,
+						appearance: config.appearance,
 					},
 				},
 			},
@@ -108,6 +117,20 @@ export default defineUnlistedScript(() => {
 		)
 
 		return promise
+	}
+
+	const setAppearance = async (appearance: PlatformAppearanceConfig) => {
+		const id = getId()
+
+		window.postMessage(
+			{
+				channel: 'PAGE_AGENT_EXT_REQUEST',
+				id,
+				action: 'setAppearance',
+				payload: { appearance },
+			},
+			targetOrigin
+		)
 	}
 
 	const stop = () => {
@@ -128,6 +151,7 @@ export default defineUnlistedScript(() => {
 		version: __VERSION__,
 		execute,
 		stop,
+		setAppearance,
 	}
 })
 

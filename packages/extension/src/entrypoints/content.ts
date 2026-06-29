@@ -1,9 +1,10 @@
 import { initPageController } from '@/agent/RemotePageController.content'
+import { savePlatformAppearanceSnapshot } from '@/agent/appearance'
 import {
 	getContentRuntimeErrorMessage,
 	shouldStopContentPolling,
 } from '@/agent/contentRuntimeGuards'
-import { shouldExposePageBridge } from '@/agent/pageBridgeAuth'
+import { isTrustedIndofunAigcOrigin, shouldExposePageBridge } from '@/agent/pageBridgeAuth'
 
 // import { DEMO_CONFIG } from '@/agent/constants'
 
@@ -16,9 +17,47 @@ export default defineContentScript({
 	main() {
 		console.debug(`${DEBUG_PREFIX} Loaded on ${window.location.href}`)
 		initPageController()
+		initializePlatformAppearanceObserver()
 		void initializePageBridge()
 	},
 })
+
+function initializePlatformAppearanceObserver() {
+	if (!isTrustedIndofunAigcOrigin(window.location.href)) return
+	if (!getChromeStorageLocal()) return
+
+	let lastSnapshotKey = ''
+	const syncCurrentTheme = () => {
+		const rawTheme =
+			document.documentElement.getAttribute('data-theme') || localStorage.getItem('vod_theme')
+		const themeMode = rawTheme === 'light' ? 'light' : 'dark'
+		const appearance = {
+			themeMode,
+			resolvedTheme: themeMode,
+			tokensVersion: 'v18.10.31',
+			tokens: {
+				brand: '#8b6dff',
+				brand2: '#ff6dc4',
+				accent: '#00e6c3',
+			},
+		}
+		const snapshotKey = JSON.stringify(appearance)
+		if (snapshotKey === lastSnapshotKey) return
+		lastSnapshotKey = snapshotKey
+		savePlatformAppearanceSnapshot(appearance).catch((error) => {
+			console.warn(`${DEBUG_PREFIX} Failed to sync platform appearance`, error)
+		})
+	}
+
+	syncCurrentTheme()
+	new MutationObserver(syncCurrentTheme).observe(document.documentElement, {
+		attributes: true,
+		attributeFilter: ['data-theme'],
+	})
+	window.addEventListener('storage', (event) => {
+		if (event.key === 'vod_theme') syncCurrentTheme()
+	})
+}
 
 async function initializePageBridge() {
 	try {
@@ -98,7 +137,8 @@ async function exposeAgentToPage() {
 
 				try {
 					const { task, config } = payload
-					const { systemInstruction, ...agentConfig } = config
+					const { appearance, systemInstruction, ...agentConfig } = config
+					if (appearance) await savePlatformAppearanceSnapshot(appearance)
 
 					// Dispose old instance before creating new one
 					multiPageAgent?.dispose()
@@ -179,6 +219,20 @@ async function exposeAgentToPage() {
 
 			case 'stop': {
 				multiPageAgent?.stop()
+				break
+			}
+
+			case 'setAppearance': {
+				await savePlatformAppearanceSnapshot(payload?.appearance)
+				window.postMessage(
+					{
+						channel: 'PAGE_AGENT_EXT_RESPONSE',
+						id,
+						action: 'set_appearance_result',
+						payload: { ok: true },
+					},
+					targetOrigin
+				)
 				break
 			}
 

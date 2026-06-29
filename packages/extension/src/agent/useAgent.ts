@@ -13,6 +13,7 @@ import type { UploadFilePayload } from '@page-agent/page-controller'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { MultiPageAgent } from './MultiPageAgent'
+import { type ExtensionAppearanceMode } from './appearance'
 import { DEMO_CONFIG, migrateLegacyEndpoint } from './constants'
 
 /** Language preference: undefined means follow system */
@@ -25,6 +26,7 @@ export interface AdvancedConfig {
 	experimentalIncludeAllTabs?: boolean
 	enableJavascriptExecution?: boolean
 	disableNamedToolChoice?: boolean
+	appearanceMode?: ExtensionAppearanceMode
 }
 
 export interface ExtConfig extends LLMConfig, AdvancedConfig {
@@ -60,6 +62,7 @@ export function useAgent(options: UseAgentOptions = {}): UseAgentResult {
 			const language = (result.language as SupportedLanguage) || undefined
 			const advancedConfig = {
 				experimentalIncludeAllTabs: true,
+				appearanceMode: 'platform' as ExtensionAppearanceMode,
 				...((result.advancedConfig as AdvancedConfig) ?? {}),
 			}
 
@@ -79,7 +82,7 @@ export function useAgent(options: UseAgentOptions = {}): UseAgentResult {
 	useEffect(() => {
 		if (!config) return
 
-		const { systemInstruction, ...agentConfig } = config
+		const { systemInstruction, appearanceMode, ...agentConfig } = config
 		const agent = new MultiPageAgent({
 			...agentConfig,
 			getSelectedUploadFile: options.getSelectedUploadFile,
@@ -138,6 +141,7 @@ export function useAgent(options: UseAgentOptions = {}): UseAgentResult {
 			experimentalIncludeAllTabs,
 			enableJavascriptExecution,
 			disableNamedToolChoice,
+			appearanceMode,
 			...llmConfig
 		}: ExtConfig) => {
 			await chrome.storage.local.set({ llmConfig })
@@ -153,6 +157,7 @@ export function useAgent(options: UseAgentOptions = {}): UseAgentResult {
 				experimentalIncludeAllTabs,
 				enableJavascriptExecution,
 				disableNamedToolChoice,
+				appearanceMode,
 			}
 			await chrome.storage.local.set({ advancedConfig })
 			setConfig({ ...llmConfig, ...advancedConfig, language })

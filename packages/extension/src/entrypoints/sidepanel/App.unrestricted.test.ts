@@ -14,6 +14,13 @@ const configPanelSource = fs.readFileSync(
 	path.resolve(__dirname, '../../components/ConfigPanel.tsx'),
 	'utf8'
 )
+const mainWorldSource = fs.readFileSync(path.resolve(__dirname, '../main-world.ts'), 'utf8')
+const contentSource = fs.readFileSync(path.resolve(__dirname, '../content.ts'), 'utf8')
+const sidePanelMainSource = fs.readFileSync(path.resolve(__dirname, './main.tsx'), 'utf8')
+const appearanceSource = fs.readFileSync(
+	path.resolve(__dirname, '../../agent/appearance.ts'),
+	'utf8'
+)
 
 describe('unrestricted browser controller side panel surface', () => {
 	it('shows mode, scope, dangerous tools, JavaScript, and current target status', () => {
@@ -46,5 +53,18 @@ describe('unrestricted browser controller side panel surface', () => {
 		expect(appSource).toContain('handleUploadFileChange')
 		expect(appSource).toContain('上传文件')
 		expect(multiPageAgentSource).toContain('getSelectedUploadFile')
+	})
+
+	it('supports Indofun platform theme sync and manual appearance override', () => {
+		expect(configPanelSource).toContain('外观')
+		expect(configPanelSource).toContain('跟随平台')
+		expect(configPanelSource).toContain('跟随系统')
+		expect(configPanelSource).toContain('appearanceMode')
+		expect(mainWorldSource).toContain('setAppearance')
+		expect(contentSource).toContain('initializePlatformAppearanceObserver')
+		expect(contentSource).toContain('isTrustedIndofunAigcOrigin')
+		expect(contentSource).toContain("attributeFilter: ['data-theme']")
+		expect(sidePanelMainSource).toContain('applyExtensionAppearancePreference')
+		expect(appearanceSource).toContain('INDOFUN_PLATFORM_THEME_TOKENS')
 	})
 })

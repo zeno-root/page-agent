@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
+import type { ExtensionAppearanceMode } from '@/agent/appearance'
 import {
 	DEMO_BASE_URL,
 	DEMO_MODEL,
@@ -34,6 +35,9 @@ export function ConfigPanel({ config, onSave, onClose }: ConfigPanelProps) {
 	const [model, setModel] = useState(config?.model || DEMO_MODEL)
 	const [apiKey, setApiKey] = useState(config?.apiKey)
 	const [language, setLanguage] = useState<LanguagePreference>(config?.language)
+	const [appearanceMode, setAppearanceMode] = useState<ExtensionAppearanceMode>(
+		config?.appearanceMode ?? 'platform'
+	)
 	const [maxSteps, setMaxSteps] = useState(config?.maxSteps)
 	const [systemInstruction, setSystemInstruction] = useState(config?.systemInstruction ?? '')
 	const [experimentalLlmsTxt, setExperimentalLlmsTxt] = useState(
@@ -63,6 +67,7 @@ export function ConfigPanel({ config, onSave, onClose }: ConfigPanelProps) {
 		setModel(config?.model || DEMO_MODEL)
 		setApiKey(config?.apiKey)
 		setLanguage(config?.language)
+		setAppearanceMode(config?.appearanceMode ?? 'platform')
 		setMaxSteps(config?.maxSteps)
 		setSystemInstruction(config?.systemInstruction ?? '')
 		setExperimentalLlmsTxt(config?.experimentalLlmsTxt ?? false)
@@ -117,6 +122,7 @@ export function ConfigPanel({ config, onSave, onClose }: ConfigPanelProps) {
 				experimentalIncludeAllTabs,
 				enableJavascriptExecution,
 				disableNamedToolChoice,
+				appearanceMode,
 			})
 		} finally {
 			setSaving(false)
@@ -279,6 +285,20 @@ export function ConfigPanel({ config, onSave, onClose }: ConfigPanelProps) {
 					<option value="">跟随系统</option>
 					<option value="en-US">English</option>
 					<option value="zh-CN">中文</option>
+				</select>
+			</div>
+
+			<div className="flex flex-col gap-1.5">
+				<label className="text-xs text-muted-foreground">外观</label>
+				<select
+					value={appearanceMode}
+					onChange={(e) => setAppearanceMode(e.target.value as ExtensionAppearanceMode)}
+					className="h-8 text-xs rounded-md border border-input bg-background px-2 cursor-pointer"
+				>
+					<option value="platform">跟随平台</option>
+					<option value="system">跟随系统</option>
+					<option value="dark">深色</option>
+					<option value="light">浅色</option>
 				</select>
 			</div>
 
