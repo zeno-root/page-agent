@@ -3,6 +3,7 @@ import type { UploadFilePayload } from '@page-agent/page-controller'
 
 import { RemotePageController } from './RemotePageController'
 import { TabsController } from './TabsController'
+import { withExtensionBackgroundFetch } from './backgroundFetch'
 import SYSTEM_PROMPT from './system_prompt.md?raw'
 import { createTabTools } from './tabTools'
 
@@ -57,7 +58,7 @@ export class MultiPageAgent extends PageAgentCore {
 		let heartBeatInterval: number | null = null
 
 		super({
-			...config,
+			...withExtensionBackgroundFetch(config),
 			experimentalScriptExecutionTool: Boolean(config.enableJavascriptExecution),
 			pageController: pageController as any,
 			customTools: customTools,

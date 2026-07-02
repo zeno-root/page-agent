@@ -1,5 +1,6 @@
 import { handlePageControlMessage } from '@/agent/RemotePageController.background'
 import { handleTabControlMessage, setupTabEventsPort } from '@/agent/TabsController.background'
+import { handleLlmFetchMessage } from '@/agent/backgroundFetch'
 
 export default defineBackground(() => {
 	console.log('[Background] Service Worker started')
@@ -24,6 +25,8 @@ export default defineBackground(() => {
 			return handleTabControlMessage(message, sender, sendResponse)
 		} else if (message.type === 'PAGE_CONTROL') {
 			return handlePageControlMessage(message, sender, sendResponse)
+		} else if (message.type === 'LLM_FETCH') {
+			return handleLlmFetchMessage(message, sendResponse)
 		} else {
 			sendResponse({ error: 'Unknown message type' })
 			return
