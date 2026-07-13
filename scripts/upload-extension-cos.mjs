@@ -61,8 +61,11 @@ export function createUploadPlan({
 	}
 }
 
-export async function uploadPlannedObjects({ cos, plan }) {
+export async function uploadPlannedObjects({ cos, plan, mode = 'all' }) {
 	if (!cos || typeof cos.putObject !== 'function') throw new Error('COS client is required')
+	if (!['all', 'versioned-only', 'latest-only'].includes(mode)) {
+		throw new Error(`Unsupported upload mode: ${mode}`)
+	}
 	const body = fs.readFileSync(plan.zipPath)
 	const fileName = path.basename(plan.zipPath)
 	const common = {
@@ -72,7 +75,13 @@ export async function uploadPlannedObjects({ cos, plan }) {
 		ContentType: 'application/zip',
 		ContentDisposition: `attachment; filename="${fileName}"`,
 	}
-	for (const Key of [plan.versionedKey, plan.latestKey]) {
+	const uploadedKeys =
+		mode === 'versioned-only'
+			? [plan.versionedKey]
+			: mode === 'latest-only'
+				? [plan.latestKey]
+				: [plan.versionedKey, plan.latestKey]
+	for (const Key of uploadedKeys) {
 		await new Promise((resolve, reject) => {
 			cos.putObject(
 				{
@@ -92,15 +101,18 @@ export async function uploadPlannedObjects({ cos, plan }) {
 		versionedUrl: plan.versionedUrl,
 		latestUrl: plan.latestUrl,
 		sizeBytes: body.length,
+		uploadedKeys,
 	}
 }
 
 function parseArgs(argv) {
-	const args = { optional: false, dryRun: false }
+	const args = { optional: false, dryRun: false, mode: 'all' }
 	for (let index = 0; index < argv.length; index += 1) {
 		const item = argv[index]
 		if (item === '--optional') args.optional = true
 		else if (item === '--dry-run') args.dryRun = true
+		else if (item === '--versioned-only') args.mode = 'versioned-only'
+		else if (item === '--latest-only') args.mode = 'latest-only'
 		else if (item === '--env-file') args.envFile = argv[++index]
 		else if (item === '--output-dir') args.outputDir = argv[++index]
 		else if (item === '--zip') args.zipPath = argv[++index]
@@ -155,12 +167,20 @@ async function main() {
 	}
 
 	const cos = await createCosClient()
-	const result = await uploadPlannedObjects({ cos, plan })
-	const outputPath = path.join(DEFAULT_OUTPUT_DIR, 'latest-extension-upload.json')
+	const result = await uploadPlannedObjects({ cos, plan, mode: args.mode })
+	const outputName =
+		args.mode === 'versioned-only'
+			? 'versioned-extension-upload.json'
+			: 'latest-extension-upload.json'
+	const outputPath = path.join(DEFAULT_OUTPUT_DIR, outputName)
 	fs.writeFileSync(outputPath, `${JSON.stringify(result, null, 2)}\n`)
-	console.log(`Uploaded extension zip to COS: ${result.latestUrl}`)
-	console.log(`Versioned object: ${result.versionedKey}`)
-	console.log(`Latest object: ${result.latestKey}`)
+	console.log(`Uploaded extension zip objects: ${result.uploadedKeys.join(', ')}`)
+	if (result.uploadedKeys.includes(result.versionedKey)) {
+		console.log(`Versioned object: ${result.versionedKey}`)
+	}
+	if (result.uploadedKeys.includes(result.latestKey)) {
+		console.log(`Latest object: ${result.latestKey}`)
+	}
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {

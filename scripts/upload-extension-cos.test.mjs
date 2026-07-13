@@ -74,6 +74,62 @@ test('uploadPlannedObjects uploads versioned and latest zip objects', async () =
 	assert.equal(Buffer.isBuffer(uploads[0].Body), true)
 })
 
+test('uploadPlannedObjects can stage only the immutable versioned object', async () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'page-agent-upload-versioned-'))
+	const zipPath = path.join(dir, 'indofun-aigc-assistant-1.10.0-chrome.zip')
+	fs.writeFileSync(zipPath, 'versioned-zip-bytes')
+	const plan = createUploadPlan({
+		zipPath,
+		bucket: 'ai-vault-guangzhou-1329603410',
+		region: 'ap-guangzhou',
+		prefix: 'page-agent/releases/chrome',
+	})
+	const uploads = []
+	const cos = {
+		putObject(options, callback) {
+			uploads.push(options)
+			callback(null, { statusCode: 200 })
+		},
+	}
+
+	const result = await uploadPlannedObjects({ cos, plan, mode: 'versioned-only' })
+
+	assert.deepEqual(
+		uploads.map((item) => item.Key),
+		[plan.versionedKey]
+	)
+	assert.equal(uploads[0].CacheControl, 'public, max-age=31536000, immutable')
+	assert.deepEqual(result.uploadedKeys, [plan.versionedKey])
+})
+
+test('uploadPlannedObjects can promote only the latest pointer', async () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'page-agent-upload-latest-'))
+	const zipPath = path.join(dir, 'indofun-aigc-assistant-1.10.0-chrome.zip')
+	fs.writeFileSync(zipPath, 'accepted-zip-bytes')
+	const plan = createUploadPlan({
+		zipPath,
+		bucket: 'ai-vault-guangzhou-1329603410',
+		region: 'ap-guangzhou',
+		prefix: 'page-agent/releases/chrome',
+	})
+	const uploads = []
+	const cos = {
+		putObject(options, callback) {
+			uploads.push(options)
+			callback(null, { statusCode: 200 })
+		},
+	}
+
+	const result = await uploadPlannedObjects({ cos, plan, mode: 'latest-only' })
+
+	assert.deepEqual(
+		uploads.map((item) => item.Key),
+		[plan.latestKey]
+	)
+	assert.equal(uploads[0].CacheControl, 'no-cache')
+	assert.deepEqual(result.uploadedKeys, [plan.latestKey])
+})
+
 test('publicCosUrl encodes unsafe path segments', () => {
 	assert.equal(
 		publicCosUrl({
