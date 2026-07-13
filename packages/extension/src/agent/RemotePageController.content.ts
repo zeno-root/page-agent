@@ -4,50 +4,79 @@
 import { PageController } from '@page-agent/page-controller'
 
 import { shouldStopContentPolling } from './contentRuntimeGuards'
-import { isTrustedIndofunAigcOrigin } from './pageBridgeAuth'
 import {
 	EXECUTE_JAVASCRIPT_MAX_RESULT_LENGTH,
 	EXECUTE_JAVASCRIPT_TIMEOUT_MS,
 	runExecuteJavascriptWithPolicy,
 } from './executeJavascriptPolicy'
+import { isTrustedIndofunAigcOrigin } from './pageBridgeAuth'
 
 export function initPageController() {
 	const isTrustedPlatform = isTrustedIndofunAigcOrigin(window.location.href)
 	let pageController: PageController | null = null
 	let intervalID: number | null = null
 	let stopped = false
-	let elevatedStopControl: HTMLElement | null = null
-	let originalStopControlStyle: { position: string; zIndex: string; pointerEvents: string } | null = null
+	let platformStopProxy: HTMLButtonElement | null = null
 
-	function restorePlatformStopControl() {
-		if (!elevatedStopControl || !originalStopControlStyle) return
-		elevatedStopControl.style.position = originalStopControlStyle.position
-		elevatedStopControl.style.zIndex = originalStopControlStyle.zIndex
-		elevatedStopControl.style.pointerEvents = originalStopControlStyle.pointerEvents
-		elevatedStopControl = null
-		originalStopControlStyle = null
+	function removePlatformStopProxy() {
+		platformStopProxy?.remove()
+		platformStopProxy = null
 	}
 
-	function elevatePlatformStopControl() {
+	function mountPlatformStopProxy() {
 		if (!isTrustedPlatform) return
-		const stopControl = document.querySelector<HTMLElement>('#pageAgentRunTaskBtn')
-		if (!stopControl) return
-		if (elevatedStopControl === stopControl) return
-		restorePlatformStopControl()
-		elevatedStopControl = stopControl
-		originalStopControlStyle = {
-			position: stopControl.style.position,
-			zIndex: stopControl.style.zIndex,
-			pointerEvents: stopControl.style.pointerEvents,
+		const stopControl = document.querySelector<HTMLButtonElement>('#pageAgentRunTaskBtn')
+		const masks = document.querySelectorAll<HTMLElement>('#page-agent-runtime_simulator-mask')
+		const mask = masks.item(masks.length - 1)
+		if (!stopControl || !mask) return
+		if (!platformStopProxy?.isConnected) {
+			platformStopProxy = document.querySelector<HTMLButtonElement>(
+				'#page-agent-platform-stop-control'
+			)
 		}
-		stopControl.style.position = 'relative'
-		stopControl.style.zIndex = '2147483642'
-		stopControl.style.pointerEvents = 'auto'
+		if (!platformStopProxy) {
+			const stopProxy = stopControl.cloneNode(true) as HTMLButtonElement
+			platformStopProxy = stopProxy
+			stopProxy.id = 'page-agent-platform-stop-control'
+			stopProxy.setAttribute('data-page-agent-ignore', 'true')
+			stopProxy.setAttribute('data-browser-use-ignore', 'true')
+			for (const eventName of [
+				'pointerdown',
+				'pointerup',
+				'mousedown',
+				'mouseup',
+				'keydown',
+				'keyup',
+			]) {
+				stopProxy.addEventListener(eventName, (event) => event.stopPropagation())
+			}
+			stopProxy.addEventListener('click', (event) => {
+				event.preventDefault()
+				event.stopPropagation()
+				removePlatformStopProxy()
+				document.querySelector<HTMLButtonElement>('#pageAgentRunTaskBtn')?.click()
+			})
+			mask.appendChild(stopProxy)
+		}
+		const stopProxy = platformStopProxy
+		if (!stopProxy) return
+		if (stopProxy.parentElement !== mask) mask.appendChild(stopProxy)
+		const rect = stopControl.getBoundingClientRect()
+		Object.assign(stopProxy.style, {
+			position: 'fixed',
+			left: `${rect.left}px`,
+			top: `${rect.top}px`,
+			width: `${rect.width}px`,
+			height: `${rect.height}px`,
+			margin: '0',
+			zIndex: '2',
+			pointerEvents: 'auto',
+		})
 	}
 
 	function stopContentRuntime() {
 		stopped = true
-		restorePlatformStopControl()
+		removePlatformStopProxy()
 		if (intervalID !== null) {
 			window.clearInterval(intervalID)
 			intervalID = null
@@ -139,9 +168,9 @@ export function initPageController() {
 				const pc = getPC()
 				pc.initMask()
 				await pc.showMask()
-				elevatePlatformStopControl()
+				mountPlatformStopProxy()
 			} else {
-				restorePlatformStopControl()
+				removePlatformStopProxy()
 				// await getPC().hideMask()
 				if (pageController) {
 					await pageController.hideMask()

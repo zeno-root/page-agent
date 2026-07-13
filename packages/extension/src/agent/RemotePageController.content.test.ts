@@ -27,6 +27,14 @@ vi.mock('@page-agent/page-controller', () => {
 
 		async showMask() {
 			pageControllerState.showMaskCalls += 1
+			if (
+				pageControllerState.showMaskCalls >
+				document.querySelectorAll('#page-agent-runtime_simulator-mask').length
+			) {
+				const mask = document.createElement('div')
+				mask.id = 'page-agent-runtime_simulator-mask'
+				document.body.appendChild(mask)
+			}
 		}
 
 		async hideMask() {
@@ -189,7 +197,7 @@ describe('RemotePageController content script runtime guards', () => {
 		await expect(vi.advanceTimersByTimeAsync(500)).resolves.toBeDefined()
 	})
 
-	it('keeps only the official platform stop control above the running mask', async () => {
+	it('mounts only a stop proxy inside the official platform running mask', async () => {
 		vi.useFakeTimers()
 		;(window as any).happyDOM.setURL('http://127.0.0.1:4800/index.html')
 		document.body.innerHTML = `
@@ -197,19 +205,29 @@ describe('RemotePageController content script runtime guards', () => {
 			<button id="pageAgentRefreshBtn">刷新</button>
 		`
 		const chromeMock = installChromeMock()
+		const stopSpy = vi.fn()
+		document.querySelector('#pageAgentRunTaskBtn')?.addEventListener('click', stopSpy)
+		initPageController()
 		initPageController()
 
 		await vi.advanceTimersByTimeAsync(500)
 
-		expect(pageControllerState.showMaskCalls).toBe(1)
-		expect(document.querySelector<HTMLElement>('#pageAgentRunTaskBtn')?.style.zIndex).toBe(
-			'2147483642'
-		)
-		expect(document.querySelector<HTMLElement>('#pageAgentRefreshBtn')?.style.zIndex).toBe('')
+		expect(pageControllerState.showMaskCalls).toBe(2)
+		const stopProxy = document.querySelector<HTMLButtonElement>('#page-agent-platform-stop-control')
+		expect(document.querySelectorAll('#page-agent-platform-stop-control')).toHaveLength(1)
+		expect(stopProxy).not.toBeNull()
+		const masks = document.querySelectorAll('#page-agent-runtime_simulator-mask')
+		expect(masks).toHaveLength(2)
+		expect(stopProxy?.parentElement).toBe(masks.item(masks.length - 1))
+		expect(
+			document.querySelector('#pageAgentRefreshBtn')?.closest('#page-agent-runtime_simulator-mask')
+		).toBeNull()
+		stopProxy?.click()
+		expect(stopSpy).toHaveBeenCalledTimes(1)
 
 		chromeMock.setAgentRunning(false)
 		await vi.advanceTimersByTimeAsync(500)
-		expect(document.querySelector<HTMLElement>('#pageAgentRunTaskBtn')?.style.zIndex).toBe('')
+		expect(document.querySelector('#page-agent-platform-stop-control')).toBeNull()
 	})
 
 	it('continues blocking user input on ordinary target pages while an agent is running', async () => {
