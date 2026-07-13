@@ -324,11 +324,59 @@ describe('platform bridge content executor', () => {
 		await flushPromises()
 
 		expect(createAgent).not.toHaveBeenCalled()
-		expect(target.posted.map((item) => item.message.action)).toEqual(['ack', 'status_change'])
+		expect(target.posted.map((item) => item.message.action)).toEqual(['ack', 'result'])
 		expect(target.posted.map((item) => item.message.operationId)).toEqual([
 			'duplicate-op',
 			'duplicate-op',
 		])
+		expect(target.posted.at(-1)?.message.payload).toEqual({
+			state: 'running',
+			duplicate: true,
+			reconciled: true,
+		})
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it('resolves a duplicate Main execute as running without creating an agent or leaking timers', async () => {
+		const bus = new BroadcastBus()
+		const mainWorld = bus.createWorld('main')
+		const contentWorld = bus.createWorld('content')
+		const createAgent = vi.fn()
+		rawInstallPlatformBridgeContent(contentWorld, {
+			allowUnboundSession: true,
+			async sendRuntimeMessage(message) {
+				if (message.type === 'TASK_LEASE_ACQUIRE') {
+					return { ok: true, acquired: false, duplicate: true, lease: { state: 'running' } }
+				}
+				return { ok: true }
+			},
+			createAgent,
+			async saveAppearance() {},
+		})
+		const statuses: string[] = []
+		const session = installPlatformBridgeMain(mainWorld, {
+			createOperationId: () => 'duplicate-operation',
+		}).bindSession({ bridgeSessionId: 'session-current', clientInstanceId: 'client-current' })
+		let outcome: unknown
+		void session
+			.execute({
+				requestId: 'task-1',
+				clientInstanceId: 'client-current',
+				task: 'Open the dashboard',
+				config: {
+					baseURL: 'https://indofun.ai',
+					model: 'gpt-5',
+					onStatusChange: (status) => statuses.push(status),
+				},
+			})
+			.then((value) => {
+				outcome = value
+			})
+		await flushPromises()
+
+		expect(outcome).toEqual({ state: 'running', duplicate: true, reconciled: true })
+		expect(statuses).toEqual(['running'])
+		expect(createAgent).not.toHaveBeenCalled()
 		expect(vi.getTimerCount()).toBe(0)
 	})
 

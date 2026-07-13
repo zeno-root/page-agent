@@ -255,7 +255,7 @@ export function installPlatformBridgeContent(
 				return
 			}
 			post(request, 'ack', { state: 'running', duplicate: true })
-			post(request, 'status_change', 'running')
+			post(request, 'result', { state: 'running', duplicate: true, reconciled: true })
 			return
 		}
 		if (acquisition.acquired !== true) {
