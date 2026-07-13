@@ -1,6 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ExecutionResult } from '@page-agent/core'
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 
-import { type PageAgentExtV2Factory, installPlatformBridgeMain } from './platformBridge.main'
+import {
+	type PageAgentExtV2Factory,
+	type RunningDuplicateExecutionResult,
+	installPlatformBridgeMain,
+} from './platformBridge.main'
 
 class TestWindow extends EventTarget {
 	readonly location = { origin: 'https://indofun.ai' }
@@ -154,8 +159,47 @@ describe('platform bridge main-world lifecycle', () => {
 		expect(onStatusChange).toHaveBeenCalledWith('running')
 		await vi.advanceTimersByTimeAsync(1_100)
 
-		target.emitMessage(response('execute-1', 'result', { ok: true }))
-		await expect(execution).resolves.toEqual({ ok: true })
+		const terminalResult: ExecutionResult = { success: true, data: 'done', history: [] }
+		target.emitMessage(response('execute-1', 'result', terminalResult))
+		await expect(execution).resolves.toEqual(terminalResult)
+		expect(target.listenerCounts.get('message')).toBe(0)
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it('types and resolves a running duplicate result without waiting for heartbeat timeout', async () => {
+		const target = new TestWindow()
+		const session = bindSession(target)
+		const onStatusChange = vi.fn()
+		const execution = session.execute({
+			requestId: 'duplicate-1',
+			clientInstanceId: 'client-current',
+			task: 'Open the dashboard',
+			config: {
+				baseURL: 'https://indofun.ai/api/page-agent/llm-proxy',
+				model: 'gpt-5',
+				onStatusChange,
+			},
+		})
+		expectTypeOf(execution).toEqualTypeOf<
+			Promise<ExecutionResult | RunningDuplicateExecutionResult>
+		>()
+
+		target.emitMessage(response('duplicate-1', 'ack', { state: 'running', duplicate: true }))
+		target.emitMessage(
+			response('duplicate-1', 'result', {
+				state: 'running',
+				duplicate: true,
+				reconciled: true,
+			})
+		)
+
+		await expect(execution).resolves.toEqual({
+			state: 'running',
+			duplicate: true,
+			reconciled: true,
+		})
+		expect(onStatusChange).toHaveBeenCalledTimes(1)
+		expect(onStatusChange).toHaveBeenCalledWith('running')
 		expect(target.listenerCounts.get('message')).toBe(0)
 		expect(vi.getTimerCount()).toBe(0)
 	})

@@ -43,6 +43,12 @@ export interface PageAgentExtV2Factory {
 	bindSession(input: { bridgeSessionId: string; clientInstanceId: string }): PageAgentExtV2Session
 }
 
+export interface RunningDuplicateExecutionResult {
+	state: 'running'
+	duplicate: true
+	reconciled: true
+}
+
 export interface PageAgentExtV2Session {
 	readonly protocolVersion: 2
 	readonly capabilities: typeof CAPABILITIES
@@ -51,7 +57,7 @@ export interface PageAgentExtV2Session {
 		clientInstanceId: string
 		task: string
 		config: ExecuteConfig
-	}): Promise<ExecutionResult>
+	}): Promise<ExecutionResult | RunningDuplicateExecutionResult>
 	stop(requestId: string): Promise<{ state: 'stopped' | 'unknown' }>
 	taskStatus(
 		requestId: string
@@ -248,7 +254,7 @@ function createBoundSession(
 				onHistoryUpdate: _onHistoryUpdate,
 				...wireConfig
 			} = input.config
-			return request<ExecutionResult>({
+			return request<ExecutionResult | RunningDuplicateExecutionResult>({
 				requestId: input.requestId,
 				operationId: options.createOperationId(),
 				action: 'execute',

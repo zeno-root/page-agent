@@ -76,6 +76,18 @@ const status = await session.taskStatus(requestId)
 await session.stop(requestId)
 ```
 
+`session.execute()` resolves with the normal `ExecutionResult` when that operation owns and finishes the task. If the same `requestId` already has an active Background lease, it instead resolves the current operation with this explicit result:
+
+```typescript
+interface RunningDuplicateExecutionResult {
+    state: 'running'
+    duplicate: true
+    reconciled: true
+}
+```
+
+`RunningDuplicateExecutionResult` does not mean the logical task completed. It only closes the duplicate session operation so it cannot wait for a heartbeat that belongs to another Content controller. Keep the same `requestId`, call `taskStatus(requestId)` until it reaches a terminal state, and never call `execute` again automatically. The UI must remain running/reconciling and must not render this result as completed.
+
 Each logical task gets one stable `requestId`. Receiving ACK means the extension accepted that execution. Never call `execute` again automatically after ACK, timeout, extension reload, navigation, or an ambiguous connection failure. Recover the session and call `taskStatus(requestId)` instead. A recovered status can be `running`, `completed`, `interrupted`, or `unknown`; `interrupted` and `unknown` require an explicit user decision before starting a new request with a new `requestId`.
 
 Only one task lease can be active across side panel, Hub, legacy page API, and protocol v2. `PAGE_AGENT_BUSY`, `PAGE_AGENT_TASK_INTERRUPTED`, `PAGE_AGENT_EXTENSION_CONTEXT_INVALIDATED`, and `PAGE_AGENT_BRIDGE_HEARTBEAT_TIMEOUT` are stable recovery signals, not permission to replay.
