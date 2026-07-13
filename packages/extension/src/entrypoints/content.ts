@@ -5,8 +5,11 @@ import {
 	getContentRuntimeErrorMessage,
 	shouldStopContentPolling,
 } from '@/agent/contentRuntimeGuards'
-import { isTrustedIndofunAigcOrigin, shouldExposePageBridge } from '@/agent/pageBridgeAuth'
-import { installPlatformBridgeContent } from '@/agent/platformBridge.content'
+import { isTrustedIndofunAigcOrigin } from '@/agent/pageBridgeAuth'
+import {
+	initializeAuthorizedPlatformBridges,
+	installPlatformBridgeContent,
+} from '@/agent/platformBridge.content'
 
 // import { DEMO_CONFIG } from '@/agent/constants'
 
@@ -21,13 +24,12 @@ export default defineContentScript({
 		console.debug(`${DEBUG_PREFIX} Loaded on ${window.location.href}`)
 		initPageController()
 		initializePlatformAppearanceObserver()
-		initializeV2PlatformBridge()
+		if (isTrustedIndofunAigcOrigin(window.location.href)) initializeV2PlatformBridge()
 		void initializePageBridge()
 	},
 })
 
 function initializeV2PlatformBridge() {
-	if (!isTrustedIndofunAigcOrigin(window.location.href)) return
 	installPlatformBridgeContent(window, {
 		sendRuntimeMessage: (message) => chrome.runtime.sendMessage(message),
 		createAgent(config) {
@@ -89,23 +91,21 @@ async function initializePageBridge() {
 		const extToken =
 			typeof result.PageAgentExtUserAuthToken === 'string' ? result.PageAgentExtUserAuthToken : null
 		const pageToken = localStorage.getItem('PageAgentExtUserAuthToken')
-		if (
-			!shouldExposePageBridge({
+		const initialized = await initializeAuthorizedPlatformBridges(
+			{
 				href: window.location.href,
 				extensionToken: extToken,
 				pageToken,
-			})
-		) {
-			return
-		}
+			},
+			{
+				installV2: initializeV2PlatformBridge,
+				installLegacy: exposeLegacyAgentToPage,
+				injectMainWorld: () => injectScript('/main-world.js'),
+			}
+		)
+		if (!initialized) return
 
 		console.log('[PageAgentExt]: Page bridge authorized. Exposing agent to page.')
-
-		// add isolated world script
-		exposeLegacyAgentToPage()
-
-		// add main-world script
-		await injectScript('/main-world.js')
 	} catch (error) {
 		if (!shouldStopContentPolling(error)) {
 			console.warn(`${DEBUG_PREFIX} Failed to initialize page bridge`, error)

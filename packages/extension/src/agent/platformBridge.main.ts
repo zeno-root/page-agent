@@ -179,7 +179,8 @@ function createBoundSession(
 					if (
 						candidate?.channel === 'PAGE_AGENT_EXT_V2_RESPONSE' &&
 						candidate.requestId === input.requestId &&
-						candidate.bridgeSessionId === bound.bridgeSessionId
+						candidate.bridgeSessionId === bound.bridgeSessionId &&
+						candidate.operationId === input.operationId
 					) {
 						fail(new PlatformBridgeError('PAGE_AGENT_PROTOCOL_INCOMPATIBLE'))
 					}

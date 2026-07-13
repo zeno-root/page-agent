@@ -256,11 +256,15 @@ describe('platform bridge main-world lifecycle', () => {
 	})
 
 	it.each([undefined, '', 'x'.repeat(129)])(
-		'fails closed when a correlated response has an invalid operationId %#',
+		'ignores a malformed response without the current valid operationId %#',
 		async (operationId) => {
 			const target = new TestWindow()
 			const session = bindSession(target)
 			const ping = session.ping()
+			const outcome = ping.then(
+				(value) => value,
+				(error) => ({ error })
+			)
 			target.emitMessage({
 				channel: 'PAGE_AGENT_EXT_V2_RESPONSE',
 				protocolVersion: 2,
@@ -270,9 +274,55 @@ describe('platform bridge main-world lifecycle', () => {
 				action: 'result',
 				payload: { bridgeSessionId: 'session-current' },
 			})
+			expect(target.listenerCounts.get('message')).toBe(1)
+			target.emitMessage(
+				response(
+					'client-current',
+					'result',
+					{ bridgeSessionId: 'session-current' },
+					'session-current',
+					'operation-1'
+				)
+			)
 
-			await expect(ping).rejects.toMatchObject({ code: 'PAGE_AGENT_PROTOCOL_INCOMPATIBLE' })
+			await expect(outcome).resolves.toEqual({ bridgeSessionId: 'session-current' })
 			expect(target.listenerCounts.get('message')).toBe(0)
 		}
 	)
+
+	it('fails only the matching operation for malformed concurrent same-task responses', async () => {
+		const target = new TestWindow()
+		const session = bindSession(target)
+		const execution = session.execute({
+			requestId: 'task-1',
+			clientInstanceId: 'client-current',
+			task: 'Open the dashboard',
+			config: { baseURL: 'https://indofun.ai', model: 'gpt-5' },
+		})
+		const executionOutcome = execution.then(
+			(value) => value,
+			(error) => ({ error })
+		)
+		const status = session.taskStatus('task-1')
+		const statusRejection = expect(status).rejects.toMatchObject({
+			code: 'PAGE_AGENT_PROTOCOL_INCOMPATIBLE',
+		})
+
+		target.emitMessage({
+			channel: 'PAGE_AGENT_EXT_V2_RESPONSE',
+			protocolVersion: 2,
+			bridgeSessionId: 'session-current',
+			requestId: 'task-1',
+			operationId: 'operation-2',
+			action: 'unknown_response',
+		})
+		await statusRejection
+		expect(target.listenerCounts.get('message')).toBe(1)
+
+		target.emitMessage(
+			response('task-1', 'result', { current: true }, 'session-current', 'operation-1')
+		)
+		await expect(executionOutcome).resolves.toEqual({ current: true })
+		expect(target.listenerCounts.get('message')).toBe(0)
+	})
 })

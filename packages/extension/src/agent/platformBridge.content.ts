@@ -1,8 +1,10 @@
 import { isExtensionContextInvalidatedError } from './contentRuntimeGuards'
+import { type BridgeAuthorizationInput, shouldExposePageBridge } from './pageBridgeAuth'
 
 const PROTOCOL_VERSION = 2 as const
 const INSTALL_SENTINEL = Symbol.for('page-agent-ext-v2-content-installed')
 const MAX_ID_LENGTH = 128
+export const MAX_TERMINAL_TASK_STATES = 100
 
 type BridgeAction = 'execute' | 'stop' | 'taskStatus' | 'ping' | 'setAppearance'
 type BridgeResponseAction = 'ack' | 'status_change' | 'activity' | 'heartbeat' | 'result' | 'error'
@@ -43,7 +45,7 @@ interface BridgeAgent extends EventTarget {
 
 interface PlatformBridgeContentDeps {
 	sendRuntimeMessage(message: Record<string, unknown>): Promise<any>
-	createAgent(config: Record<string, unknown>): BridgeAgent
+	createAgent(config: Record<string, unknown>): BridgeAgent | Promise<BridgeAgent>
 	saveAppearance(appearance: unknown): Promise<unknown>
 	heartbeatIntervalMs?: number
 	onResponse?(response: BridgeResponse): void
@@ -55,10 +57,25 @@ interface PlatformBridgeContentController {
 
 interface TaskRecord {
 	request: BridgeRequest
-	agent: BridgeAgent
-	heartbeatTimer: ReturnType<typeof setInterval>
+	agent: BridgeAgent | null
+	heartbeatTimer: ReturnType<typeof setInterval> | null
 	heartbeatInFlight: boolean
 	terminal: boolean
+}
+
+export async function initializeAuthorizedPlatformBridges(
+	authorization: BridgeAuthorizationInput,
+	actions: {
+		installV2(): void
+		installLegacy(): void
+		injectMainWorld(): Promise<unknown>
+	}
+): Promise<boolean> {
+	if (!shouldExposePageBridge(authorization)) return false
+	actions.installV2()
+	actions.installLegacy()
+	await actions.injectMainWorld()
+	return true
 }
 
 export function installPlatformBridgeContent(
@@ -72,6 +89,16 @@ export function installPlatformBridgeContent(
 	const activeTasks = new Map<string, TaskRecord>()
 	const taskStates = new Map<string, 'completed' | 'interrupted'>()
 	let disposed = false
+
+	function rememberTaskState(requestId: string, state: 'completed' | 'interrupted') {
+		taskStates.delete(requestId)
+		taskStates.set(requestId, state)
+		while (taskStates.size > MAX_TERMINAL_TASK_STATES) {
+			const oldestRequestId = taskStates.keys().next().value
+			if (typeof oldestRequestId !== 'string') break
+			taskStates.delete(oldestRequestId)
+		}
+	}
 
 	function post(
 		request: Pick<BridgeRequest, 'bridgeSessionId' | 'requestId' | 'operationId'>,
@@ -112,11 +139,11 @@ export function installPlatformBridgeContent(
 	) {
 		if (record.terminal) return
 		record.terminal = true
-		clearInterval(record.heartbeatTimer)
+		if (record.heartbeatTimer !== null) clearInterval(record.heartbeatTimer)
 		activeTasks.delete(record.request.requestId)
-		taskStates.set(record.request.requestId, state)
+		rememberTaskState(record.request.requestId, state)
 		await releaseTask(record)
-		record.agent.dispose()
+		record.agent?.dispose()
 		post(record.request, action, value)
 	}
 
@@ -128,18 +155,20 @@ export function installPlatformBridgeContent(
 				type: 'TASK_LEASE_HEARTBEAT',
 				requestId: record.request.requestId,
 			})
+			if (record.terminal) return
 			if (response?.ok === true) {
 				post(record.request, 'heartbeat', { state: 'running' })
 				return
 			}
 			const errorCode = stableRuntimeErrorCode(response?.errorCode)
-			record.agent.stop()
+			record.agent?.stop()
 			await finishTask(record, 'interrupted', 'error', { errorCode })
 		} catch (error) {
+			if (record.terminal) return
 			const errorCode = isExtensionContextInvalidatedError(error)
 				? 'PAGE_AGENT_EXTENSION_CONTEXT_INVALIDATED'
 				: 'PAGE_AGENT_TASK_INTERRUPTED'
-			record.agent.stop()
+			record.agent?.stop()
 			await finishTask(record, 'interrupted', 'error', { errorCode })
 		} finally {
 			record.heartbeatInFlight = false
@@ -183,21 +212,28 @@ export function installPlatformBridgeContent(
 			return
 		}
 
-		post(request, 'ack', { state: 'running', duplicate: false })
 		const config = { ...payload.config }
 		const appearance = config.appearance
 		delete config.appearance
+		const record: TaskRecord = {
+			request,
+			agent: null,
+			heartbeatInFlight: false,
+			terminal: false,
+			heartbeatTimer: null,
+		}
+		activeTasks.set(request.requestId, record)
+		record.heartbeatTimer = setInterval(() => void heartbeat(record), heartbeatIntervalMs)
+		post(request, 'ack', { state: 'running', duplicate: false })
 		try {
 			if (appearance !== undefined) await deps.saveAppearance(appearance)
-			const agent = deps.createAgent(config)
-			const record: TaskRecord = {
-				request,
-				agent,
-				heartbeatInFlight: false,
-				terminal: false,
-				heartbeatTimer: setInterval(() => void heartbeat(record), heartbeatIntervalMs),
+			if (record.terminal) return
+			const agent = await deps.createAgent(config)
+			if (record.terminal) {
+				agent.dispose()
+				return
 			}
-			activeTasks.set(request.requestId, record)
+			record.agent = agent
 
 			agent.addEventListener('statuschange', () => {
 				if (!record.terminal) post(request, 'status_change', agent.status)
@@ -206,6 +242,7 @@ export function installPlatformBridgeContent(
 				if (!record.terminal) post(request, 'activity', (event as CustomEvent).detail)
 			})
 
+			if (record.terminal) return
 			try {
 				const result = await agent.execute(payload.task)
 				await finishTask(record, 'completed', 'result', result)
@@ -217,15 +254,7 @@ export function installPlatformBridgeContent(
 				})
 			}
 		} catch (error) {
-			try {
-				await deps.sendRuntimeMessage({
-					type: 'TASK_LEASE_RELEASE',
-					requestId: request.requestId,
-				})
-			} catch {
-				// Lease TTL handles extension context loss.
-			}
-			post(request, 'error', {
+			await finishTask(record, 'interrupted', 'error', {
 				errorCode: isExtensionContextInvalidatedError(error)
 					? 'PAGE_AGENT_EXTENSION_CONTEXT_INVALIDATED'
 					: 'PAGE_AGENT_TASK_INTERRUPTED',
@@ -236,7 +265,7 @@ export function installPlatformBridgeContent(
 	async function stop(request: BridgeRequest) {
 		const record = activeTasks.get(request.requestId)
 		if (record) {
-			record.agent.stop()
+			record.agent?.stop()
 			await finishTask(record, 'interrupted', 'error', {
 				errorCode: 'PAGE_AGENT_TASK_INTERRUPTED',
 			})
@@ -248,6 +277,10 @@ export function installPlatformBridgeContent(
 			post(request, 'result', { state: 'stopped' })
 			return
 		}
+		if (taskStates.get(request.requestId) === 'completed') {
+			post(request, 'result', { state: 'unknown' })
+			return
+		}
 
 		let status: any
 		try {
@@ -257,7 +290,7 @@ export function installPlatformBridgeContent(
 					type: 'TASK_LEASE_RELEASE',
 					requestId: request.requestId,
 				})
-				taskStates.set(request.requestId, 'interrupted')
+				rememberTaskState(request.requestId, 'interrupted')
 				post(request, 'result', { state: 'stopped' })
 				return
 			}
@@ -350,9 +383,9 @@ export function installPlatformBridgeContent(
 			disposed = true
 			target.removeEventListener('message', handleMessage)
 			for (const record of activeTasks.values()) {
-				clearInterval(record.heartbeatTimer)
-				record.agent.stop()
-				record.agent.dispose()
+				if (record.heartbeatTimer !== null) clearInterval(record.heartbeatTimer)
+				record.agent?.stop()
+				record.agent?.dispose()
 			}
 			activeTasks.clear()
 		},
@@ -397,7 +430,7 @@ function parseExecutePayload(
 	if (
 		!validId(value.clientInstanceId) ||
 		typeof value.task !== 'string' ||
-		value.task.length === 0
+		value.task.trim().length === 0
 	) {
 		return null
 	}

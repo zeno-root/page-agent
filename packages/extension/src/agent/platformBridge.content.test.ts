@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { installPlatformBridgeContent } from './platformBridge.content'
+import * as platformBridgeContent from './platformBridge.content'
+
+const { installPlatformBridgeContent } = platformBridgeContent
 
 class TestWindow extends EventTarget {
 	readonly location = { origin: 'https://indofun.ai' }
@@ -184,6 +186,55 @@ describe('platform bridge content executor', () => {
 		expect(vi.getTimerCount()).toBe(0)
 	})
 
+	it('stops an ACKed execute while appearance persistence is pending without late execution', async () => {
+		const target = new TestWindow()
+		const appearance = deferred<undefined>()
+		const runtimeMessages: any[] = []
+		const createAgent = vi.fn()
+		installPlatformBridgeContent(target, {
+			async sendRuntimeMessage(message) {
+				runtimeMessages.push(message)
+				if (message.type === 'TASK_LEASE_ACQUIRE') {
+					return { ok: true, acquired: true, duplicate: false }
+				}
+				return { ok: true }
+			},
+			createAgent,
+			saveAppearance: () => appearance.promise,
+		})
+
+		target.emitMessage(
+			request('execute', {
+				payload: {
+					clientInstanceId: 'client-current',
+					task: 'Open the dashboard',
+					config: { baseURL: 'https://indofun.ai', model: 'gpt-5', appearance: {} },
+				},
+			})
+		)
+		await flushPromises()
+		expect(target.posted[0]?.message.action).toBe('ack')
+
+		target.emitMessage(request('stop', { operationId: 'stop-op' }))
+		await flushPromises()
+		appearance.resolve(undefined)
+		await flushPromises()
+
+		expect(createAgent).not.toHaveBeenCalled()
+		expect(runtimeMessages.map((message) => message.type)).toEqual([
+			'TASK_LEASE_ACQUIRE',
+			'TASK_LEASE_RELEASE',
+		])
+		expect(target.posted).toContainEqual({
+			targetOrigin: 'https://indofun.ai',
+			message: expect.objectContaining({
+				operationId: 'operation-1',
+				action: 'error',
+				error: { errorCode: 'PAGE_AGENT_TASK_INTERRUPTED' },
+			}),
+		})
+	})
+
 	it('returns the existing ACK/status for a duplicate without creating or executing an agent', async () => {
 		const target = new TestWindow()
 		const createAgent = vi.fn()
@@ -281,6 +332,48 @@ describe('platform bridge content executor', () => {
 		expect(target.posted.some((item) => item.message.payload?.late)).toBe(false)
 	})
 
+	it.each(['stop', 'completion'] as const)(
+		'suppresses an in-flight heartbeat after task %s',
+		async (terminalMode) => {
+			const target = new TestWindow()
+			const execution = deferred<unknown>()
+			const heartbeat = deferred<unknown>()
+			const agent = new TestAgent([], execution.promise)
+			installPlatformBridgeContent(target, {
+				heartbeatIntervalMs: 1_000,
+				async sendRuntimeMessage(message) {
+					if (message.type === 'TASK_LEASE_ACQUIRE') {
+						return { ok: true, acquired: true, duplicate: false }
+					}
+					if (message.type === 'TASK_LEASE_HEARTBEAT') return heartbeat.promise
+					return { ok: true }
+				},
+				createAgent: () => agent,
+				async saveAppearance() {},
+			})
+			target.emitMessage(request('execute'))
+			await flushPromises()
+			await vi.advanceTimersByTimeAsync(1_000)
+
+			if (terminalMode === 'stop') {
+				target.emitMessage(request('stop', { operationId: 'stop-op' }))
+			} else {
+				execution.resolve({ done: true })
+			}
+			await flushPromises()
+			const heartbeatCountBeforeResolution = target.posted.filter(
+				(item) => item.message.action === 'heartbeat'
+			).length
+			heartbeat.resolve({ ok: true })
+			await flushPromises()
+
+			expect(target.posted.filter((item) => item.message.action === 'heartbeat')).toHaveLength(
+				heartbeatCountBeforeResolution
+			)
+			expect(agent.stopCalls).toBe(terminalMode === 'stop' ? 1 : 0)
+		}
+	)
+
 	it('answers taskStatus, ping, and setAppearance explicitly', async () => {
 		const target = new TestWindow()
 		const saved: unknown[] = []
@@ -340,6 +433,119 @@ describe('platform bridge content executor', () => {
 			action: 'error',
 			error: { errorCode: 'PAGE_AGENT_EXTENSION_CONTEXT_INVALIDATED' },
 		})
+	})
+
+	it('bounds terminal task status history and evicts the oldest task first', async () => {
+		const target = new TestWindow()
+		const statusRequests: string[] = []
+		installPlatformBridgeContent(target, {
+			async sendRuntimeMessage(message) {
+				if (message.type === 'TASK_LEASE_ACQUIRE') {
+					return { ok: true, acquired: true, duplicate: false }
+				}
+				if (message.type === 'TASK_STATUS') {
+					statusRequests.push(String(message.requestId))
+					return { ok: true, status: 'unknown' }
+				}
+				return { ok: true }
+			},
+			createAgent: () => new TestAgent([], Promise.resolve({ done: true })),
+			async saveAppearance() {},
+		})
+
+		for (let index = 1; index <= 101; index++) {
+			target.emitMessage(
+				request('execute', {
+					requestId: `task-${index}`,
+					operationId: `execute-${index}`,
+				})
+			)
+			await flushPromises()
+		}
+		target.emitMessage(request('taskStatus', { requestId: 'task-1', operationId: 'oldest' }))
+		target.emitMessage(request('taskStatus', { requestId: 'task-2', operationId: 'recent' }))
+		await flushPromises()
+
+		expect(statusRequests).toEqual(['task-1'])
+		expect(
+			target.posted.find((item) => item.message.operationId === 'oldest')?.message.payload
+		).toEqual({ state: 'unknown' })
+		expect(
+			target.posted.find((item) => item.message.operationId === 'recent')?.message.payload
+		).toEqual({ state: 'completed' })
+	})
+
+	it('fails closed for a whitespace-only execute task before touching runtime', async () => {
+		const target = new TestWindow()
+		const sendRuntimeMessage = vi.fn()
+		installPlatformBridgeContent(target, {
+			sendRuntimeMessage,
+			createAgent: vi.fn(),
+			async saveAppearance() {},
+		})
+		target.emitMessage(
+			request('execute', {
+				payload: {
+					clientInstanceId: 'client-current',
+					task: ' \n\t ',
+					config: { baseURL: 'https://indofun.ai', model: 'gpt-5' },
+				},
+			})
+		)
+		await flushPromises()
+
+		expect(sendRuntimeMessage).not.toHaveBeenCalled()
+		expect(target.posted[0]?.message.error).toEqual({
+			errorCode: 'PAGE_AGENT_PROTOCOL_INCOMPATIBLE',
+		})
+	})
+
+	it.each([
+		{
+			name: 'official origin',
+			input: { href: 'https://indofun.ai/studio', extensionToken: null, pageToken: null },
+			expected: true,
+		},
+		{
+			name: 'valid token pairing',
+			input: {
+				href: 'https://partner.example/studio',
+				extensionToken: 'paired-token',
+				pageToken: 'paired-token',
+			},
+			expected: true,
+		},
+		{
+			name: 'invalid token pairing',
+			input: {
+				href: 'https://partner.example/studio',
+				extensionToken: 'extension-token',
+				pageToken: 'wrong-token',
+			},
+			expected: false,
+		},
+	])('initializes authorized bridge adapters in order for $name', async ({ input, expected }) => {
+		const initialize = Reflect.get(platformBridgeContent, 'initializeAuthorizedPlatformBridges')
+		expect(initialize).toBeTypeOf('function')
+		const calls: string[] = []
+		const initializeAuthorized = initialize as (
+			authorization: typeof input,
+			actions: {
+				installV2(): void
+				installLegacy(): void
+				injectMainWorld(): Promise<unknown>
+			}
+		) => Promise<boolean>
+		const result = await initializeAuthorized(input, {
+			installV2: () => calls.push('v2'),
+			installLegacy: () => calls.push('legacy'),
+			injectMainWorld: async () => {
+				calls.push('main')
+			},
+		})
+
+		expect(result).toBe(expected)
+		expect(calls).toEqual(expected ? ['v2', 'legacy', 'main'] : [])
 	})
 
 	it.each([undefined, '', 'x'.repeat(129)])(
