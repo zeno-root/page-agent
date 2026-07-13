@@ -29,6 +29,20 @@ describe('platform bridge v2 protocol', () => {
 		}
 	)
 
+	it('accepts and preserves a one-character whitespace client instance id', () => {
+		expect(
+			parsePlatformHello({
+				type: 'PAGE_AGENT_PLATFORM_HELLO',
+				protocolVersion: 2,
+				clientInstanceId: ' ',
+			})
+		).toEqual({
+			type: 'PAGE_AGENT_PLATFORM_HELLO',
+			protocolVersion: 2,
+			clientInstanceId: ' ',
+		})
+	})
+
 	it('projects only trusted hello fields and ignores self-reported authority', () => {
 		expect(
 			parsePlatformHello({
@@ -76,11 +90,6 @@ describe('platform bridge v2 protocol', () => {
 			type: 'PAGE_AGENT_PLATFORM_HELLO',
 			protocolVersion: 2,
 			clientInstanceId: '',
-		},
-		{
-			type: 'PAGE_AGENT_PLATFORM_HELLO',
-			protocolVersion: 2,
-			clientInstanceId: '   ',
 		},
 		{
 			type: 'PAGE_AGENT_PLATFORM_HELLO',

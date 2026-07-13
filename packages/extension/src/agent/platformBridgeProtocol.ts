@@ -31,10 +31,7 @@ export function parsePlatformHello(value: unknown): PlatformHello | null {
 	if (value.type !== 'PAGE_AGENT_PLATFORM_HELLO') return null
 	if (value.protocolVersion !== PAGE_AGENT_PROTOCOL_VERSION) return null
 	if (typeof value.clientInstanceId !== 'string') return null
-	if (
-		value.clientInstanceId.trim().length === 0 ||
-		value.clientInstanceId.length > 64
-	) {
+	if (value.clientInstanceId.length === 0 || value.clientInstanceId.length > 64) {
 		return null
 	}
 
