@@ -15,15 +15,19 @@ function installChromeMock(overrides: Partial<typeof chrome.tabs> = {}) {
 	}
 	;(globalThis as any).chrome = {
 		tabs,
-		tabGroups: {},
+		tabGroups: { update: vi.fn().mockResolvedValue(undefined) },
 		runtime: { onConnect: { addListener: vi.fn() } },
 	}
 	return tabs
 }
 
-function dispatch(action: string, payload: any = {}) {
+function dispatch(
+	action: string,
+	payload: any = {},
+	handler: typeof handleTabControlMessage = handleTabControlMessage
+) {
 	return new Promise<any>((resolve) => {
-		const asyncResponse = handleTabControlMessage(
+		const asyncResponse = handler(
 			{ type: 'TAB_CONTROL', action: action as any, payload },
 			{} as chrome.runtime.MessageSender,
 			resolve
@@ -91,5 +95,23 @@ describe('handleTabControlMessage tab operations', () => {
 			createProperties: { windowId: 3 },
 		})
 		expect(errorSpy).not.toHaveBeenCalled()
+	})
+
+	it('redacts tab group titles before writing background debug logs', async () => {
+		installChromeMock()
+		const secretTask = 'QA-SENSITIVE-PROMPT-8f0d6b'
+		const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {})
+		vi.resetModules()
+		const { handleTabControlMessage: freshHandler } = await import('./TabsController.background')
+
+		await expect(
+			dispatch(
+				'update_tab_group',
+				{ groupId: 4, properties: { title: secretTask, color: 'blue', collapsed: false } },
+				freshHandler
+			)
+		).resolves.toEqual({ success: true })
+
+		expect(JSON.stringify(debugSpy.mock.calls)).not.toContain(secretTask)
 	})
 })

@@ -57,12 +57,13 @@ vi.mock('@page-agent/page-controller', () => {
 
 function installChromeMock() {
 	let listener: ((message: any, sender: any, sendResponse: any) => true | undefined) | null = null
+	let agentRunning = true
 	const sendMessage = vi.fn(async () => ({ tabId: 7 }))
 	const get = vi.fn(async (key: string) => {
 		const values: Record<string, unknown> = {
 			agentHeartbeat: Date.now(),
 			currentTabId: 7,
-			isAgentRunning: true,
+			isAgentRunning: agentRunning,
 		}
 		return { [key]: values[key] }
 	})
@@ -82,6 +83,9 @@ function installChromeMock() {
 	return {
 		addListener,
 		get,
+		setAgentRunning(value: boolean) {
+			agentRunning = value
+		},
 		get listener() {
 			return listener
 		},
@@ -100,6 +104,7 @@ describe('RemotePageController content script runtime guards', () => {
 		pageControllerState.rejectOnDispose = false
 		pageControllerState.rejectOnHideMask = false
 		pageControllerState.showMaskCalls = 0
+		document.body.innerHTML = ''
 	})
 
 	it('skips startup when extension runtime APIs are unavailable', () => {
@@ -184,15 +189,27 @@ describe('RemotePageController content script runtime guards', () => {
 		await expect(vi.advanceTimersByTimeAsync(500)).resolves.toBeDefined()
 	})
 
-	it('keeps official platform controls interactive while an agent is running', async () => {
+	it('keeps only the official platform stop control above the running mask', async () => {
 		vi.useFakeTimers()
 		;(window as any).happyDOM.setURL('http://127.0.0.1:4800/index.html')
-		installChromeMock()
+		document.body.innerHTML = `
+			<button id="pageAgentRunTaskBtn">停止</button>
+			<button id="pageAgentRefreshBtn">刷新</button>
+		`
+		const chromeMock = installChromeMock()
 		initPageController()
 
 		await vi.advanceTimersByTimeAsync(500)
 
-		expect(pageControllerState.showMaskCalls).toBe(0)
+		expect(pageControllerState.showMaskCalls).toBe(1)
+		expect(document.querySelector<HTMLElement>('#pageAgentRunTaskBtn')?.style.zIndex).toBe(
+			'2147483642'
+		)
+		expect(document.querySelector<HTMLElement>('#pageAgentRefreshBtn')?.style.zIndex).toBe('')
+
+		chromeMock.setAgentRunning(false)
+		await vi.advanceTimersByTimeAsync(500)
+		expect(document.querySelector<HTMLElement>('#pageAgentRunTaskBtn')?.style.zIndex).toBe('')
 	})
 
 	it('continues blocking user input on ordinary target pages while an agent is running', async () => {

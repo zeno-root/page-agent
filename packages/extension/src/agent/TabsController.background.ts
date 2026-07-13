@@ -146,7 +146,14 @@ export function handleTabControlMessage(
 		}
 
 		case 'update_tab_group': {
-			debug('update_tab_group', payload)
+			debug('update_tab_group', {
+				groupId: payload.groupId,
+				properties: {
+					color: payload.properties?.color,
+					collapsed: payload.properties?.collapsed,
+					hasTitle: typeof payload.properties?.title === 'string',
+				},
+			})
 			chrome.tabGroups
 				.update(payload.groupId, payload.properties)
 				.then(() => {

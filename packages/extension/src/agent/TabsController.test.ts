@@ -124,6 +124,20 @@ describe('TabsController', () => {
 		expect(JSON.stringify(debugSpy.mock.calls)).not.toContain(secretTask)
 	})
 
+	it('does not place task content in the browser tab group title', async () => {
+		const { sendMessage } = installChromeMock()
+		const controller = new TabsController()
+		const secretTask = 'QA-SENSITIVE-PROMPT-8f0d6b'
+
+		await controller.init(secretTask, { experimentalIncludeAllTabs: true })
+
+		const updateMessage = sendMessage.mock.calls
+			.map(([message]) => message)
+			.find((message) => message.action === 'update_tab_group')
+		expect(updateMessage?.payload?.properties?.title).toBe('PageAgent')
+		expect(JSON.stringify(updateMessage)).not.toContain(secretTask)
+	})
+
 	it('backs off reconnects and refreshes tracked tabs after tab event port disconnect', async () => {
 		vi.useFakeTimers()
 		const { ports, set, setWindowTabs } = installChromeMock()

@@ -12,13 +12,42 @@ import {
 } from './executeJavascriptPolicy'
 
 export function initPageController() {
-	const keepPlatformControlsInteractive = isTrustedIndofunAigcOrigin(window.location.href)
+	const isTrustedPlatform = isTrustedIndofunAigcOrigin(window.location.href)
 	let pageController: PageController | null = null
 	let intervalID: number | null = null
 	let stopped = false
+	let elevatedStopControl: HTMLElement | null = null
+	let originalStopControlStyle: { position: string; zIndex: string; pointerEvents: string } | null = null
+
+	function restorePlatformStopControl() {
+		if (!elevatedStopControl || !originalStopControlStyle) return
+		elevatedStopControl.style.position = originalStopControlStyle.position
+		elevatedStopControl.style.zIndex = originalStopControlStyle.zIndex
+		elevatedStopControl.style.pointerEvents = originalStopControlStyle.pointerEvents
+		elevatedStopControl = null
+		originalStopControlStyle = null
+	}
+
+	function elevatePlatformStopControl() {
+		if (!isTrustedPlatform) return
+		const stopControl = document.querySelector<HTMLElement>('#pageAgentRunTaskBtn')
+		if (!stopControl) return
+		if (elevatedStopControl === stopControl) return
+		restorePlatformStopControl()
+		elevatedStopControl = stopControl
+		originalStopControlStyle = {
+			position: stopControl.style.position,
+			zIndex: stopControl.style.zIndex,
+			pointerEvents: stopControl.style.pointerEvents,
+		}
+		stopControl.style.position = 'relative'
+		stopControl.style.zIndex = '2147483642'
+		stopControl.style.pointerEvents = 'auto'
+	}
 
 	function stopContentRuntime() {
 		stopped = true
+		restorePlatformStopControl()
 		if (intervalID !== null) {
 			window.clearInterval(intervalID)
 			intervalID = null
@@ -104,16 +133,15 @@ export function initPageController() {
 			const currentTabId = (await storageLocal.get('currentTabId')).currentTabId
 
 			const shouldShowMask =
-				!keepPlatformControlsInteractive &&
-				isAgentRunning &&
-				agentInTouch &&
-				currentTabId === (await myTabIdPromise)
+				isAgentRunning && agentInTouch && currentTabId === (await myTabIdPromise)
 
 			if (shouldShowMask) {
 				const pc = getPC()
 				pc.initMask()
 				await pc.showMask()
+				elevatePlatformStopControl()
 			} else {
+				restorePlatformStopControl()
 				// await getPC().hideMask()
 				if (pageController) {
 					await pageController.hideMask()

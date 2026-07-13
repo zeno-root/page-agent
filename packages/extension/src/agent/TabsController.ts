@@ -33,7 +33,6 @@ export class TabsController {
 	private initialTabId: number | null = null
 	private tabGroupId: number | null = null
 	private experimentalIncludeAllTabs = false
-	private task: string = ''
 
 	async init(task: string, options: TabsInitOptions = {}) {
 		const { includeInitialTab = true, experimentalIncludeAllTabs = false } = options
@@ -60,8 +59,6 @@ export class TabsController {
 		this.tabGroupId = null
 		this.initialTabId = null
 		this.experimentalIncludeAllTabs = experimentalIncludeAllTabs
-		this.task = task
-
 		const activeTabResult = await sendMessage({
 			type: 'TAB_CONTROL',
 			action: 'get_active_tab',
@@ -350,7 +347,7 @@ export class TabsController {
 			payload: {
 				groupId: this.tabGroupId,
 				properties: {
-					title: `PageAgent(${this.task})`,
+					title: 'PageAgent',
 					color: randomColor(),
 					collapsed: false,
 				},
