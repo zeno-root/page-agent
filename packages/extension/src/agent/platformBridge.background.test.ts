@@ -1,0 +1,160 @@
+import { describe, expect, it, vi } from 'vitest'
+
+import {
+	createLegacyOpenHubExternalHandler,
+	createPlatformBridgeBackground,
+} from './platformBridge.background'
+
+function hello(clientInstanceId = 'client-1') {
+	return {
+		type: 'PAGE_AGENT_PLATFORM_HELLO',
+		protocolVersion: 2,
+		clientInstanceId,
+		tabId: 999,
+		file: 'attacker.js',
+		code: 'alert(document.cookie)',
+	}
+}
+
+function sender(
+	overrides: Partial<chrome.runtime.MessageSender> = {}
+): chrome.runtime.MessageSender {
+	return {
+		url: 'https://indofun.ai/studio',
+		frameId: 0,
+		tab: {
+			id: 42,
+			url: 'https://indofun.ai/studio',
+		} as chrome.tabs.Tab,
+		...overrides,
+	}
+}
+
+function createExecuteScriptMock() {
+	return vi.fn(async (_injection: unknown) => [] as chrome.scripting.InjectionResult<unknown>[])
+}
+
+function createBackground(executeScript = createExecuteScriptMock()) {
+	let nextSessionId = 0
+	return {
+		background: createPlatformBridgeBackground({
+			runtimeVersion: '1.8.1',
+			scripting: {
+				executeScript: executeScript as unknown as typeof chrome.scripting.executeScript,
+			},
+			randomUUID: () => `bridge-session-${++nextSessionId}`,
+		}),
+		executeScript,
+	}
+}
+
+describe('platform bridge background hello', () => {
+	it('returns the extension and bridge capability contract after fixed script injection', async () => {
+		const { background, executeScript } = createBackground()
+
+		await expect(background.handleExternalMessage(hello(), sender())).resolves.toEqual({
+			ok: true,
+			extensionVersion: '1.8.1',
+			protocolVersion: 2,
+			bridgeSessionId: 'bridge-session-1',
+			capabilities: ['execute', 'stop', 'taskStatus', 'appearance'],
+		})
+		expect(executeScript.mock.calls).toEqual([
+			[
+				{
+					target: { tabId: 42 },
+					files: ['content-scripts/content.js'],
+					world: 'ISOLATED',
+				},
+			],
+			[
+				{
+					target: { tabId: 42 },
+					files: ['main-world.js'],
+					world: 'MAIN',
+				},
+			],
+		])
+	})
+
+	it('returns no capability response and performs no injection for an invalid sender', async () => {
+		const { background, executeScript } = createBackground()
+		const hostileSender = sender({
+			url: 'https://attacker.example/',
+			tab: { id: 42, url: 'https://attacker.example/' } as chrome.tabs.Tab,
+		})
+
+		await expect(background.handleExternalMessage(hello(), hostileSender)).resolves.toBeUndefined()
+		expect(executeScript).not.toHaveBeenCalled()
+	})
+
+	it('reuses one session and does not reinject listeners for the same tab and client instance', async () => {
+		const { background, executeScript } = createBackground()
+
+		const first = await background.handleExternalMessage(hello('same-client'), sender())
+		const duplicate = await background.handleExternalMessage(hello('same-client'), sender())
+
+		expect(duplicate).toEqual(first)
+		expect(executeScript).toHaveBeenCalledTimes(2)
+	})
+
+	it('creates a new session for a new page instance in the same tab', async () => {
+		const { background, executeScript } = createBackground()
+
+		const first = await background.handleExternalMessage(hello('client-a'), sender())
+		const next = await background.handleExternalMessage(hello('client-b'), sender())
+
+		expect(first).toMatchObject({ bridgeSessionId: 'bridge-session-1' })
+		expect(next).toMatchObject({ bridgeSessionId: 'bridge-session-2' })
+		expect(executeScript).toHaveBeenCalledTimes(4)
+	})
+
+	it('returns a stable injection error without exposing Chrome internals', async () => {
+		const executeScript = createExecuteScriptMock().mockRejectedValue(
+			new Error('Cannot access contents of url chrome://settings')
+		)
+		const { background } = createBackground(executeScript)
+
+		const response = await background.handleExternalMessage(hello(), sender())
+
+		expect(response).toEqual({
+			ok: false,
+			errorCode: 'PAGE_AGENT_BRIDGE_INJECTION_BLOCKED',
+		})
+		expect(JSON.stringify(response)).not.toContain('chrome://settings')
+	})
+})
+
+describe('legacy OPEN_HUB external handler', () => {
+	it('preserves the localhost launcher flow after the same sender validation', async () => {
+		const openHub = vi.fn().mockResolvedValue(undefined)
+		const removeTab = vi.fn().mockResolvedValue(undefined)
+		const handler = createLegacyOpenHubExternalHandler({ openHub, removeTab })
+		const localhostSender = sender({
+			url: 'http://localhost:4800/launcher',
+			tab: { id: 7, url: 'http://localhost:4800/launcher' } as chrome.tabs.Tab,
+		})
+
+		await expect(
+			handler.handleExternalMessage({ type: 'OPEN_HUB', wsPort: 8123 }, localhostSender)
+		).resolves.toEqual({ ok: true })
+		expect(openHub).toHaveBeenCalledWith(8123)
+		expect(removeTab).toHaveBeenCalledWith(7)
+	})
+
+	it('rejects an OPEN_HUB request from an untrusted sender', async () => {
+		const openHub = vi.fn().mockResolvedValue(undefined)
+		const removeTab = vi.fn().mockResolvedValue(undefined)
+		const handler = createLegacyOpenHubExternalHandler({ openHub, removeTab })
+		const hostileSender = sender({
+			url: 'https://attacker.example/',
+			tab: { id: 42, url: 'https://attacker.example/' } as chrome.tabs.Tab,
+		})
+
+		await expect(
+			handler.handleExternalMessage({ type: 'OPEN_HUB', wsPort: 8123 }, hostileSender)
+		).resolves.toBeUndefined()
+		expect(openHub).not.toHaveBeenCalled()
+		expect(removeTab).not.toHaveBeenCalled()
+	})
+})

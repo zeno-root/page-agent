@@ -1,6 +1,11 @@
 import { handlePageControlMessage } from '@/agent/RemotePageController.background'
 import { handleTabControlMessage, setupTabEventsPort } from '@/agent/TabsController.background'
 import { handleLlmFetchMessage } from '@/agent/backgroundFetch'
+import {
+	createLegacyOpenHubExternalHandler,
+	createPlatformBridgeBackground,
+	isLegacyOpenHubMessage,
+} from '@/agent/platformBridge.background'
 
 export default defineBackground(() => {
 	console.log('[Background] Service Worker started')
@@ -33,16 +38,29 @@ export default defineBackground(() => {
 		}
 	})
 
-	// external messages (from localhost launcher page via externally_connectable)
+	// external messages (from trusted platform pages via externally_connectable)
+
+	const platformBridge = createPlatformBridgeBackground({
+		runtimeVersion: __VERSION__,
+		scripting: chrome.scripting,
+		randomUUID: () => crypto.randomUUID(),
+	})
+	const legacyOpenHub = createLegacyOpenHubExternalHandler({
+		openHub: openOrFocusHubTab,
+		removeTab: (tabId) => chrome.tabs.remove(tabId),
+	})
 
 	chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => {
-		if (message.type === 'OPEN_HUB') {
-			openOrFocusHubTab(message.wsPort).then(() => {
-				if (sender.tab?.id) chrome.tabs.remove(sender.tab.id)
-				sendResponse({ ok: true })
-			})
+		if (isLegacyOpenHubMessage(message)) {
+			void legacyOpenHub.handleExternalMessage(message, sender).then(sendResponse)
 			return true
 		}
+
+		void platformBridge
+			.handleExternalMessage(message, sender)
+			.then(sendResponse)
+			.catch(() => sendResponse({ ok: false, errorCode: 'PAGE_AGENT_BRIDGE_INJECTION_BLOCKED' }))
+		return true
 	})
 
 	// setup

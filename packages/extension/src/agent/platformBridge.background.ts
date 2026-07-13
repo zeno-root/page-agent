@@ -1,0 +1,120 @@
+import {
+	PAGE_AGENT_PROTOCOL_VERSION,
+	REQUIRED_CAPABILITIES,
+	parsePlatformHello,
+} from './platformBridgeProtocol'
+import { validatePlatformSender } from './platformBridgeSender'
+
+const CONTENT_SCRIPT_FILE = 'content-scripts/content.js'
+const MAIN_WORLD_SCRIPT_FILE = 'main-world.js'
+const PLATFORM_BRIDGE_CAPABILITIES = [...REQUIRED_CAPABILITIES, 'appearance'] as const
+
+export type PlatformHelloResponse =
+	| {
+			ok: true
+			extensionVersion: string
+			protocolVersion: typeof PAGE_AGENT_PROTOCOL_VERSION
+			bridgeSessionId: string
+			capabilities: typeof PLATFORM_BRIDGE_CAPABILITIES
+	  }
+	| {
+			ok: false
+			errorCode: 'PAGE_AGENT_BRIDGE_INJECTION_BLOCKED'
+	  }
+
+export function createPlatformBridgeBackground(deps: {
+	runtimeVersion: string
+	scripting: Pick<typeof chrome.scripting, 'executeScript'>
+	randomUUID: () => string
+}): {
+	handleExternalMessage(
+		message: unknown,
+		sender: chrome.runtime.MessageSender
+	): Promise<PlatformHelloResponse | undefined>
+} {
+	const sessions = new Map<string, Promise<PlatformHelloResponse>>()
+
+	return {
+		async handleExternalMessage(message, sender) {
+			const hello = parsePlatformHello(message)
+			if (!hello) return
+
+			const validatedSender = validatePlatformSender(sender)
+			if (!validatedSender.ok) return
+
+			const sessionKey = JSON.stringify([validatedSender.tabId, hello.clientInstanceId])
+			const existingSession = sessions.get(sessionKey)
+			if (existingSession) return existingSession
+
+			const bridgeSessionId = deps.randomUUID()
+			const session = injectBridge(validatedSender.tabId, bridgeSessionId)
+			sessions.set(sessionKey, session)
+			return session
+		},
+	}
+
+	async function injectBridge(
+		tabId: number,
+		bridgeSessionId: string
+	): Promise<PlatformHelloResponse> {
+		try {
+			await deps.scripting.executeScript({
+				target: { tabId },
+				files: [CONTENT_SCRIPT_FILE],
+				world: 'ISOLATED',
+			})
+			await deps.scripting.executeScript({
+				target: { tabId },
+				files: [MAIN_WORLD_SCRIPT_FILE],
+				world: 'MAIN',
+			})
+
+			return {
+				ok: true,
+				extensionVersion: deps.runtimeVersion,
+				protocolVersion: PAGE_AGENT_PROTOCOL_VERSION,
+				bridgeSessionId,
+				capabilities: PLATFORM_BRIDGE_CAPABILITIES,
+			}
+		} catch {
+			return {
+				ok: false,
+				errorCode: 'PAGE_AGENT_BRIDGE_INJECTION_BLOCKED',
+			}
+		}
+	}
+}
+
+export function createLegacyOpenHubExternalHandler(deps: {
+	openHub: (wsPort: number) => Promise<void>
+	removeTab: (tabId: number) => Promise<unknown>
+}): {
+	handleExternalMessage(
+		message: unknown,
+		sender: chrome.runtime.MessageSender
+	): Promise<{ ok: true } | undefined>
+} {
+	return {
+		async handleExternalMessage(message, sender) {
+			if (!isLegacyOpenHubMessage(message)) return
+
+			const validatedSender = validatePlatformSender(sender)
+			if (!validatedSender.ok) return
+
+			await deps.openHub(message.wsPort)
+			await deps.removeTab(validatedSender.tabId)
+			return { ok: true }
+		},
+	}
+}
+
+export function isLegacyOpenHubMessage(
+	message: unknown
+): message is { type: 'OPEN_HUB'; wsPort: number } {
+	return (
+		typeof message === 'object' &&
+		message !== null &&
+		(message as Record<string, unknown>).type === 'OPEN_HUB' &&
+		typeof (message as Record<string, unknown>).wsPort === 'number'
+	)
+}
