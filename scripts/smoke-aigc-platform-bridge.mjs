@@ -1,10 +1,11 @@
+import { execFile } from 'node:child_process'
 import crypto from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { promisify } from 'node:util'
 
 import {
 	extensionIdFromManifest,
@@ -16,127 +17,25 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(__dirname, '..')
-const EXPECTED_BASE_URL = 'http://localhost:4800'
 const EXPECTED_EXTENSION_VERSION = '1.8.1'
 const EXPECTED_PROTOCOL_VERSION = 2
 const REQUIRED_CAPABILITIES = ['execute', 'stop', 'taskStatus']
-const REQUIRED_EXTERNAL_MATCHES = [
-	'http://localhost:4800/*',
-	'http://127.0.0.1:4800/*',
-	'https://dev.indofun.ai/*',
-	'https://beta.indofun.ai/*',
-	'https://indofun.ai/*',
-	'https://www.indofun.ai/*',
-]
-
-const fixtureHtml = `<!doctype html>
-<html lang="en">
-	<head>
-		<meta charset="utf-8" />
-		<title>AIGC Bridge Smoke Fixture</title>
-	</head>
-	<body>
-		<main>
-			<h1>AIGC Bridge Smoke Fixture</h1>
-			<p id="read-only-proof">This fixture is read-only.</p>
-		</main>
-		<script>
-			(() => {
-				const clientInstanceId = 'aigc-bridge-smoke-client'
-				const requestId = 'aigc-bridge-smoke-request'
-				const marker = crypto.randomUUID()
-				let session = null
-				let executeApiCallCount = 0
-				const statuses = []
-				const responses = []
-
-				window.addEventListener('message', (event) => {
-					if (event.source !== window) return
-					if (event.data?.channel !== 'PAGE_AGENT_EXT_V2_RESPONSE') return
-					responses.push({ action: event.data.action, requestId: event.data.requestId })
-				})
-
-				function externalHello(extensionId) {
-					return new Promise((resolve, reject) => {
-						if (!globalThis.chrome?.runtime?.sendMessage) {
-							reject(new Error('Chrome external messaging API is unavailable'))
-							return
-						}
-						chrome.runtime.sendMessage(
-							extensionId,
-							{
-								type: 'PAGE_AGENT_PLATFORM_HELLO',
-								protocolVersion: 2,
-								clientInstanceId,
-							},
-							(response) => {
-								const error = chrome.runtime.lastError
-								if (error) reject(new Error(error.message))
-								else resolve(response)
-							}
-						)
-					})
-				}
-
-				window.__AIGC_BRIDGE_SMOKE__ = {
-					marker,
-					requestId,
-					externalHello,
-					bind(hello) {
-						const factory = window.PAGE_AGENT_EXT_V2
-						if (!factory) throw new Error('PAGE_AGENT_EXT_V2 was not injected')
-						session?.dispose()
-						session = factory.bindSession({
-							bridgeSessionId: hello.bridgeSessionId,
-							clientInstanceId,
-						})
-						return {
-							protocolVersion: factory.protocolVersion,
-							capabilities: [...factory.capabilities],
-						}
-					},
-					ping() {
-						return session.ping()
-					},
-					async executeReadOnly() {
-						executeApiCallCount += 1
-						const result = await session.execute({
-							requestId,
-							clientInstanceId,
-							task: 'Read the current fixture title and finish without modifying the page.',
-							config: {
-								baseURL: location.origin + '/llm/v1',
-								model: 'bridge-smoke-model',
-								includeInitialTab: true,
-								maxRetries: 0,
-								maxSteps: 2,
-								stepDelay: 0,
-								onStatusChange(status) {
-									statuses.push(status)
-								},
-							},
-						})
-						return { success: result?.success === true }
-					},
-					taskStatus() {
-						return session.taskStatus(requestId)
-					},
-					evidence() {
-						return {
-							executeApiCallCount,
-							statuses: [...statuses],
-							ackObserved: responses.some(
-								(response) => response.action === 'ack' && response.requestId === requestId
-							),
-							marker,
-							navigationEntryCount: performance.getEntriesByType('navigation').length,
-						}
-					},
-				}
-			})()
-		</script>
-	</body>
-</html>`
+const EXPECTED_ZIP_NAME = 'indofun-aigc-assistant-1.8.1-chrome.zip'
+const CONTENT_HEARTBEAT_WAIT_MS = 12_000
+const execFileAsync = promisify(execFile)
+const REQUIRED_EXTERNAL_MATCHES = Object.freeze(
+	[
+		'http://localhost:4800/*',
+		'http://127.0.0.1:4800/*',
+		'https://dev.indofun.ai/*',
+		'https://beta.indofun.ai/*',
+		'https://indofun.ai/*',
+		'https://www.indofun.ai/*',
+	].sort()
+)
+const SUPPORTED_BASE_URLS = new Set(
+	REQUIRED_EXTERNAL_MATCHES.map((match) => new URL(match.slice(0, -2)).origin)
+)
 
 export function parseSmokeArgs(argv, cwd = process.cwd()) {
 	const values = new Map()
@@ -156,12 +55,23 @@ export function parseSmokeArgs(argv, cwd = process.cwd()) {
 	for (const key of supported) {
 		if (!values.get(key)) throw new Error(`--${key} is required`)
 	}
-	if (values.get('base-url') !== EXPECTED_BASE_URL) {
-		throw new Error(`--base-url must be exactly ${EXPECTED_BASE_URL}`)
+	let parsedBaseUrl
+	try {
+		parsedBaseUrl = new URL(values.get('base-url'))
+	} catch {
+		throw new Error('--base-url must be an exact trusted platform origin')
+	}
+	if (
+		!SUPPORTED_BASE_URLS.has(parsedBaseUrl.origin) ||
+		parsedBaseUrl.pathname !== '/' ||
+		parsedBaseUrl.search ||
+		parsedBaseUrl.hash
+	) {
+		throw new Error('--base-url must be an exact trusted platform origin')
 	}
 
 	return {
-		baseUrl: EXPECTED_BASE_URL,
+		baseUrl: parsedBaseUrl.origin,
 		extensionPath: path.resolve(cwd, values.get('extension-path')),
 		reportPath: path.resolve(cwd, values.get('report-path')),
 	}
@@ -176,10 +86,25 @@ export function validateExtensionManifest(manifest) {
 	}
 	const matches = manifest?.externally_connectable?.matches
 	if (!Array.isArray(matches)) throw new Error('Extension manifest is missing official origins')
-	for (const requiredMatch of REQUIRED_EXTERNAL_MATCHES) {
-		if (!matches.includes(requiredMatch)) {
-			throw new Error(`Extension manifest is missing official origin ${requiredMatch}`)
-		}
+	const uniqueMatches = [...new Set(matches)].sort()
+	if (
+		uniqueMatches.length !== matches.length ||
+		JSON.stringify(uniqueMatches) !== JSON.stringify(REQUIRED_EXTERNAL_MATCHES)
+	) {
+		throw new Error(
+			`Extension manifest must contain exactly the six official origins: ${REQUIRED_EXTERNAL_MATCHES.join(', ')}`
+		)
+	}
+}
+
+export function assertAigcPlatformMarkers(markers) {
+	if (
+		typeof markers?.title !== 'string' ||
+		!markers.title.includes('Indofun AIGC Studio') ||
+		markers.hasLoginPage !== true ||
+		markers.hasAppPage !== true
+	) {
+		throw new Error('Smoke target is not a real Indofun AIGC platform page')
 	}
 }
 
@@ -199,23 +124,29 @@ export function assertSmokeEvidence(evidence) {
 	assertEvidence(evidence.terminalState === 'completed', 'terminalState')
 	assertEvidence(evidence.taskStatusBeforeReload === 'completed', 'taskStatusBeforeReload')
 	assertEvidence(
-		['unknown', 'interrupted', 'completed'].includes(evidence.taskStatusAfterReload),
+		['completed', 'interrupted', 'unknown'].includes(evidence.taskStatusAfterReload),
 		'taskStatusAfterReload'
 	)
 	assertEvidence(evidence.pingBeforeReload === true, 'pingBeforeReload')
 	assertEvidence(evidence.pingAfterReload === true, 'pingAfterReload')
+	assertEvidence(evidence.heartbeatObserved === true, 'heartbeatObserved')
 	assertEvidence(evidence.bridgeSessionChanged === true, 'bridgeSessionChanged')
+	assertEvidence(evidence.backgroundRoundTripAfterReload === true, 'backgroundRoundTripAfterReload')
 	assertEvidence(evidence.pageReloaded === false, 'pageReloaded')
 	assertEvidence(evidence.executeApiCallCount === 1, 'executeApiCallCount')
 	assertEvidence(evidence.llmApiCallCount === 1, 'llmApiCallCount')
 	assertEvidence(evidence.consoleErrorCount === 0, 'consoleErrorCount')
 	assertEvidence(evidence.pageErrorCount === 0, 'pageErrorCount')
+	assertEvidence(evidence.networkFailureCount === 0, 'networkFailureCount')
 	assertEvidence(/^[a-f0-9]{64}$/.test(evidence.zipSha256 || ''), 'zipSha256')
+	assertEvidence(/^[a-f0-9]{64}$/.test(evidence.loadedContentSha256 || ''), 'loadedContentSha256')
+	assertEvidence(evidence.zipContentSha256 === evidence.loadedContentSha256, 'loadedContentSha256')
 }
 
-export function buildArtifactReport(evidence, reportPath) {
+export function buildArtifactReport(evidence, reportPath, run) {
 	return {
-		generatedAt: new Date().toISOString(),
+		runId: run.runId,
+		completedAt: run.completedAt,
 		extensionId: evidence.extensionId,
 		manifestVersion: evidence.manifestVersion,
 		protocolVersion: evidence.protocolVersion,
@@ -227,14 +158,19 @@ export function buildArtifactReport(evidence, reportPath) {
 		taskStatusAfterReload: evidence.taskStatusAfterReload,
 		pingBeforeReload: evidence.pingBeforeReload,
 		pingAfterReload: evidence.pingAfterReload,
+		heartbeatObserved: evidence.heartbeatObserved,
 		bridgeSessionChanged: evidence.bridgeSessionChanged,
+		backgroundRoundTripAfterReload: evidence.backgroundRoundTripAfterReload,
 		pageReloaded: evidence.pageReloaded,
 		executeApiCallCount: evidence.executeApiCallCount,
 		llmApiCallCount: evidence.llmApiCallCount,
 		consoleErrorCount: evidence.consoleErrorCount,
 		pageErrorCount: evidence.pageErrorCount,
+		networkFailureCount: evidence.networkFailureCount,
 		zipPath: evidence.zipPath,
 		zipSha256: evidence.zipSha256,
+		zipContentSha256: evidence.zipContentSha256,
+		loadedContentSha256: evidence.loadedContentSha256,
 		artifactReportPath: reportPath,
 	}
 }
@@ -244,10 +180,13 @@ export async function runSmokeCli(argv, dependencies = {}) {
 	const writeReport = dependencies.writeReport || writeArtifactReport
 	try {
 		const options = parseSmokeArgs(argv, dependencies.cwd)
+		await rm(options.reportPath, { force: true })
+		const runId = (dependencies.randomUUID || crypto.randomUUID)()
 		const evidence = await runSmoke(options)
 		assertSmokeEvidence(evidence)
-		const report = buildArtifactReport(evidence, options.reportPath)
-		await writeReport(options.reportPath, report)
+		const completedAt = (dependencies.now || (() => new Date()))().toISOString()
+		const report = buildArtifactReport(evidence, options.reportPath, { runId, completedAt })
+		await writeReport(options.reportPath, report, runId)
 		dependencies.log?.(JSON.stringify(report, null, 2))
 		return { exitCode: 0, report }
 	} catch (error) {
@@ -262,13 +201,13 @@ async function runRealSmoke(options) {
 	const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
 	validateExtensionManifest(manifest)
 	const chromium = resolvePlaywrightChromium()
-	const fixture = createFixtureServer()
+	const llmStub = createLlmStubServer()
 	const userDataDir = await mkdtemp(path.join(os.tmpdir(), 'page-agent-aigc-bridge-smoke-'))
 	let context
 	let extensionRuntime
 
 	try {
-		await listenOnExactFixtureOrigin(fixture.server)
+		const llmBaseUrl = await listenOnRandomLocalPort(llmStub.server)
 		const channel = process.env.PLAYWRIGHT_CHANNEL || undefined
 		context = await chromium.launchPersistentContext(userDataDir, {
 			...(channel ? { channel } : {}),
@@ -293,15 +232,24 @@ async function runRealSmoke(options) {
 
 		const consoleErrors = []
 		const pageErrors = []
+		const networkFailures = []
 		const page = await context.newPage()
 		page.on('console', (message) => {
 			if (message.type() === 'error') consoleErrors.push(true)
 		})
 		page.on('pageerror', () => pageErrors.push(true))
+		page.on('requestfailed', () => networkFailures.push(true))
 		await page.goto(`${options.baseUrl}/`, { waitUntil: 'domcontentloaded' })
-		if (new URL(page.url()).origin !== EXPECTED_BASE_URL) {
-			throw new Error(`Platform page did not load from ${EXPECTED_BASE_URL}`)
+		if (new URL(page.url()).origin !== options.baseUrl) {
+			throw new Error(`Platform page did not remain on ${options.baseUrl}`)
 		}
+		const markers = await page.evaluate(() => ({
+			title: document.title,
+			hasLoginPage: Boolean(document.querySelector('#page-login')),
+			hasAppPage: Boolean(document.querySelector('#page-app')),
+		}))
+		assertAigcPlatformMarkers(markers)
+		await installSmokeObserver(page, llmBaseUrl)
 
 		const initialPageState = await page.evaluate(() => window.__AIGC_BRIDGE_SMOKE__.evidence())
 		const helloStartedAt = Date.now()
@@ -320,32 +268,60 @@ async function runRealSmoke(options) {
 		const statusBefore = await page.evaluate(() => window.__AIGC_BRIDGE_SMOKE__.taskStatus())
 		const preReloadEvidence = await page.evaluate(() => window.__AIGC_BRIDGE_SMOKE__.evidence())
 
-		await reloadUnpackedExtension(context, extensionId, options.extensionPath)
-		await delay(500)
-		await extensionRuntime.close().catch(() => {})
-		extensionRuntime = await retry(
-			() => openExtensionControlPage(context, extensionId),
-			10_000,
-			'Extension runtime did not restart after reload'
-		)
-		worker = await waitForExtensionWorker(context)
-		const recoveredHello = await retry(
-			() => sendExternalHello(page, extensionId),
-			15_000,
-			'Recovery external hello failed'
-		)
-		assertHello(recoveredHello)
-		await page.evaluate((helloResponse) => {
-			window.__AIGC_BRIDGE_SMOKE__.bind(helloResponse)
-		}, recoveredHello)
-		const pingAfter = await page.evaluate(() => window.__AIGC_BRIDGE_SMOKE__.ping())
-		const statusAfter = await page.evaluate(() => window.__AIGC_BRIDGE_SMOKE__.taskStatus())
-		const postReloadEvidence = await page.evaluate(() => window.__AIGC_BRIDGE_SMOKE__.evidence())
+		let recoveredHello
+		let pingAfter
+		let statusAfter
+		let freshStatusAfter
+		let postReloadEvidence
+		try {
+			const previousWorker = worker
+			await reloadUnpackedExtension(context, extensionId, options.extensionPath)
+			await delay(1_000)
+			await extensionRuntime.close().catch(() => {})
+			extensionRuntime = await retry(
+				() => openExtensionControlPage(context, extensionId),
+				10_000,
+				'Extension runtime did not restart after reload'
+			)
+			worker = await retry(
+				async () => {
+					const replacement = context
+						.serviceWorkers()
+						.find(
+							(candidate) =>
+								candidate !== previousWorker &&
+								candidate.url().startsWith(`chrome-extension://${extensionId}/`)
+						)
+					if (!replacement) throw new Error('Replacement extension service worker not ready')
+					return replacement
+				},
+				10_000,
+				'Extension background did not restart'
+			)
+			recoveredHello = await retry(
+				() => sendExternalHello(page, extensionId),
+				15_000,
+				'Recovery external hello failed'
+			)
+			assertHello(recoveredHello)
+			await page.evaluate((helloResponse) => {
+				window.__AIGC_BRIDGE_SMOKE__.bind(helloResponse)
+			}, recoveredHello)
+			pingAfter = await page.evaluate(() => window.__AIGC_BRIDGE_SMOKE__.ping())
+			statusAfter = await page.evaluate(() => window.__AIGC_BRIDGE_SMOKE__.taskStatus())
+			freshStatusAfter = await page.evaluate(() => window.__AIGC_BRIDGE_SMOKE__.freshTaskStatus())
+			postReloadEvidence = await page.evaluate(() => window.__AIGC_BRIDGE_SMOKE__.evidence())
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error)
+			throw new Error(
+				`Reload recovery failed after execute responses [${preReloadEvidence.responseActions.join(',')}]: ${message}`
+			)
+		}
 		if (extensionIdFromWorker(worker) !== extensionId) {
 			throw new Error('Extension ID changed after reload')
 		}
 
-		const zip = await findVersionedZip(options.extensionPath)
+		const zip = await verifyVersionedZip(options.extensionPath)
 		return {
 			extensionId,
 			manifestVersion: manifest.version,
@@ -361,72 +337,69 @@ async function runRealSmoke(options) {
 			taskStatusAfterReload: statusAfter.state,
 			pingBeforeReload: pingBefore.bridgeSessionId === hello.bridgeSessionId,
 			pingAfterReload: pingAfter.bridgeSessionId === recoveredHello.bridgeSessionId,
+			heartbeatObserved: preReloadEvidence.heartbeatObserved,
 			bridgeSessionChanged: hello.bridgeSessionId !== recoveredHello.bridgeSessionId,
+			backgroundRoundTripAfterReload: freshStatusAfter.state === 'unknown',
 			pageReloaded:
 				postReloadEvidence.marker !== initialPageState.marker ||
 				postReloadEvidence.navigationEntryCount !== initialPageState.navigationEntryCount,
 			executeApiCallCount: postReloadEvidence.executeApiCallCount,
-			llmApiCallCount: fixture.getLlmApiCallCount(),
+			llmApiCallCount: llmStub.getLlmApiCallCount(),
 			consoleErrorCount: consoleErrors.length,
 			pageErrorCount: pageErrors.length,
+			networkFailureCount: networkFailures.length,
 			zipPath: path.relative(repoRoot, zip.path),
-			zipSha256: zip.sha256,
+			zipSha256: zip.zipSha256,
+			zipContentSha256: zip.zipContentSha256,
+			loadedContentSha256: zip.loadedContentSha256,
 		}
 	} finally {
 		await extensionRuntime?.close().catch(() => {})
 		await context?.close().catch(() => {})
 		await rm(userDataDir, { recursive: true, force: true }).catch(() => {})
-		await closeServer(fixture.server)
+		await closeServer(llmStub.server)
 	}
 }
 
-function createFixtureServer() {
+function createLlmStubServer() {
 	let llmApiCallCount = 0
 	const server = http.createServer((request, response) => {
-		const url = new URL(request.url || '/', EXPECTED_BASE_URL)
-		if (request.method === 'GET' && url.pathname === '/') {
-			response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-			response.end(fixtureHtml)
-			return
-		}
-		if (request.method === 'GET' && url.pathname === '/favicon.ico') {
-			response.writeHead(204)
-			response.end()
-			return
-		}
-		if (request.method === 'POST' && url.pathname === '/llm/v1/chat/completions') {
+		const url = new URL(request.url || '/', 'http://127.0.0.1')
+		if (request.method === 'POST' && url.pathname === '/v1/chat/completions') {
 			llmApiCallCount += 1
 			request.resume()
 			request.on('end', () => {
-				response.writeHead(200, { 'content-type': 'application/json' })
-				response.end(
-					JSON.stringify({
-						choices: [
-							{
-								finish_reason: 'tool_calls',
-								message: {
-									tool_calls: [
-										{
-											id: 'bridge_smoke_done',
-											type: 'function',
-											function: {
-												name: 'AgentOutput',
-												arguments: JSON.stringify({
-													evaluation_previous_goal: 'The fixture was observed.',
-													next_goal: 'Finish without changing page state.',
-													action: {
-														done: { text: 'Read-only smoke completed.', success: true },
-													},
-												}),
+				setTimeout(() => {
+					response.writeHead(200, { 'content-type': 'application/json' })
+					response.end(
+						JSON.stringify({
+							choices: [
+								{
+									finish_reason: 'tool_calls',
+									message: {
+										tool_calls: [
+											{
+												id: 'bridge_smoke_done',
+												type: 'function',
+												function: {
+													name: 'AgentOutput',
+													arguments: JSON.stringify({
+														evaluation_previous_goal: 'The AIGC page was observed.',
+														next_goal: 'Finish without changing page state.',
+														action: {
+															done: { text: 'Read-only verification completed.', success: true },
+														},
+													}),
+												},
 											},
-										},
-									],
+										],
+									},
 								},
-							},
-						],
-						usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
-					})
-				)
+							],
+							usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+						})
+					)
+				}, CONTENT_HEARTBEAT_WAIT_MS)
 			})
 			return
 		}
@@ -436,12 +409,12 @@ function createFixtureServer() {
 	return { server, getLlmApiCallCount: () => llmApiCallCount }
 }
 
-function listenOnExactFixtureOrigin(server) {
+function listenOnRandomLocalPort(server) {
 	return new Promise((resolve, reject) => {
 		server.once('error', reject)
-		server.listen(4800, 'localhost', () => {
+		server.listen(0, '127.0.0.1', () => {
 			server.off('error', reject)
-			resolve()
+			resolve(`http://127.0.0.1:${server.address().port}/v1`)
 		})
 	})
 }
@@ -456,6 +429,107 @@ async function sendExternalHello(page, extensionId) {
 		(extensionRuntimeId) => window.__AIGC_BRIDGE_SMOKE__.externalHello(extensionRuntimeId),
 		extensionId
 	)
+}
+
+async function installSmokeObserver(page, llmBaseUrl) {
+	await page.evaluate((stubBaseUrl) => {
+		const clientInstanceId = `aigc-smoke-${crypto.randomUUID()}`
+		const requestId = `task-${crypto.randomUUID()}`
+		const marker = crypto.randomUUID()
+		let session = null
+		let executeApiCallCount = 0
+		const statuses = []
+		const responses = []
+
+		window.addEventListener('message', (event) => {
+			if (event.source !== window) return
+			if (event.data?.channel !== 'PAGE_AGENT_EXT_V2_RESPONSE') return
+			responses.push({ action: event.data.action, requestId: event.data.requestId })
+		})
+
+		window.__AIGC_BRIDGE_SMOKE__ = {
+			externalHello(extensionId) {
+				return new Promise((resolve, reject) => {
+					if (!globalThis.chrome?.runtime?.sendMessage) {
+						reject(new Error('Chrome external messaging API is unavailable'))
+						return
+					}
+					chrome.runtime.sendMessage(
+						extensionId,
+						{
+							type: 'PAGE_AGENT_PLATFORM_HELLO',
+							protocolVersion: 2,
+							clientInstanceId,
+						},
+						(response) => {
+							const error = chrome.runtime.lastError
+							if (error) reject(new Error(error.message))
+							else resolve(response)
+						}
+					)
+				})
+			},
+			bind(hello) {
+				const factory = window.PAGE_AGENT_EXT_V2
+				if (!factory) throw new Error('PAGE_AGENT_EXT_V2 was not injected')
+				session?.dispose()
+				session = factory.bindSession({
+					bridgeSessionId: hello.bridgeSessionId,
+					clientInstanceId,
+				})
+				return {
+					protocolVersion: factory.protocolVersion,
+					capabilities: [...factory.capabilities],
+				}
+			},
+			ping() {
+				return session.ping()
+			},
+			async executeReadOnly() {
+				executeApiCallCount += 1
+				const result = await session.execute({
+					requestId,
+					clientInstanceId,
+					task: 'Read the current AIGC page title and finish without changing page state.',
+					config: {
+						baseURL: stubBaseUrl,
+						model: 'bridge-smoke-model',
+						includeInitialTab: true,
+						maxRetries: 0,
+						maxSteps: 2,
+						stepDelay: 0,
+						onStatusChange(status) {
+							statuses.push(status)
+						},
+					},
+				})
+				return { success: result?.success === true }
+			},
+			taskStatus() {
+				return session.taskStatus(requestId)
+			},
+			freshTaskStatus() {
+				return session.taskStatus(`fresh-${crypto.randomUUID()}`)
+			},
+			evidence() {
+				return {
+					executeApiCallCount,
+					statuses: [...statuses],
+					ackObserved: responses.some(
+						(response) => response.action === 'ack' && response.requestId === requestId
+					),
+					heartbeatObserved: responses.some(
+						(response) => response.action === 'heartbeat' && response.requestId === requestId
+					),
+					marker,
+					navigationEntryCount: performance.getEntriesByType('navigation').length,
+					responseActions: responses
+						.filter((response) => response.requestId === requestId)
+						.map((response) => response.action),
+				}
+			},
+		}
+	}, llmBaseUrl)
 }
 
 function assertHello(hello) {
@@ -473,22 +547,81 @@ function assertHello(hello) {
 	}
 }
 
-async function findVersionedZip(extensionPath) {
+export async function verifyVersionedZip(extensionPath, dependencies = {}) {
 	const outputDirectory = path.dirname(extensionPath)
-	const candidates = (await readdir(outputDirectory))
-		.filter((name) => name.endsWith('.zip') && name.includes(EXPECTED_EXTENSION_VERSION))
-		.sort()
-	if (candidates.length === 0) {
-		throw new Error(`No ${EXPECTED_EXTENSION_VERSION} extension zip found in ${outputDirectory}`)
+	const zipPath = path.join(outputDirectory, EXPECTED_ZIP_NAME)
+	let zipBytes
+	try {
+		zipBytes = await readFile(zipPath)
+	} catch (error) {
+		if (error?.code === 'ENOENT') {
+			throw new Error(`Missing exact extension zip ${EXPECTED_ZIP_NAME}`)
+		}
+		throw error
 	}
-	const zipPath = path.join(outputDirectory, candidates[0])
-	const sha256 = crypto.createHash('sha256').update(readFileSync(zipPath)).digest('hex')
-	return { path: zipPath, sha256 }
+	const extractedDirectory = await mkdtemp(path.join(os.tmpdir(), 'page-agent-zip-content-'))
+	try {
+		await (dependencies.extractZip || extractZip)(zipPath, extractedDirectory)
+		const [zipContentSha256, loadedContentSha256] = await Promise.all([
+			hashDirectoryContents(extractedDirectory),
+			hashDirectoryContents(extensionPath),
+		])
+		if (zipContentSha256 !== loadedContentSha256) {
+			throw new Error('Extension zip content hash does not match loaded unpacked build')
+		}
+		return {
+			path: zipPath,
+			zipSha256: crypto.createHash('sha256').update(zipBytes).digest('hex'),
+			zipContentSha256,
+			loadedContentSha256,
+		}
+	} finally {
+		await rm(extractedDirectory, { recursive: true, force: true })
+	}
 }
 
-async function writeArtifactReport(reportPath, report) {
+async function extractZip(zipPath, destination) {
+	await execFileAsync('unzip', ['-q', zipPath, '-d', destination])
+}
+
+async function hashDirectoryContents(root) {
+	const files = await collectFiles(root)
+	const hash = crypto.createHash('sha256')
+	for (const relativePath of files) {
+		hash.update(relativePath)
+		hash.update('\0')
+		hash.update(await readFile(path.join(root, relativePath)))
+		hash.update('\0')
+	}
+	return hash.digest('hex')
+}
+
+async function collectFiles(root, relativeDirectory = '') {
+	const directory = path.join(root, relativeDirectory)
+	const entries = await readdir(directory, { withFileTypes: true })
+	const files = []
+	for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
+		const relativePath = path.posix.join(relativeDirectory, entry.name)
+		if (entry.isDirectory()) files.push(...(await collectFiles(root, relativePath)))
+		else if (entry.isFile()) files.push(relativePath)
+		else throw new Error(`Unsupported archive entry type: ${relativePath}`)
+	}
+	return files
+}
+
+async function writeArtifactReport(reportPath, report, runId) {
 	await mkdir(path.dirname(reportPath), { recursive: true })
-	await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8')
+	const temporaryPath = `${reportPath}.${runId}.tmp`
+	try {
+		await writeFile(temporaryPath, `${JSON.stringify(report, null, 2)}\n`, {
+			encoding: 'utf8',
+			flag: 'wx',
+		})
+		await rename(temporaryPath, reportPath)
+	} catch (error) {
+		await rm(temporaryPath, { force: true }).catch(() => {})
+		throw error
+	}
 }
 
 function assertEvidence(condition, field) {
@@ -502,6 +635,7 @@ function delay(milliseconds) {
 async function reloadUnpackedExtension(context, extensionId, extensionPath) {
 	await withBrowserCdpSession(context, async (cdp) => {
 		await cdp.send('Extensions.uninstall', { id: extensionId })
+		await delay(1_000)
 		const loaded = await cdp.send('Extensions.loadUnpacked', { path: extensionPath })
 		if (loaded?.id !== extensionId) {
 			throw new Error(`Reloaded extension ID changed from ${extensionId} to ${loaded?.id}`)

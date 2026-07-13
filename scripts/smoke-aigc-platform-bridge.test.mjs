@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
 import {
+	assertAigcPlatformMarkers,
 	assertSmokeEvidence,
 	buildArtifactReport,
 	parseSmokeArgs,
 	runSmokeCli,
 	validateExtensionManifest,
+	verifyVersionedZip,
 } from './smoke-aigc-platform-bridge.mjs'
 
 const validArgs = [
@@ -31,14 +33,19 @@ function validEvidence() {
 		taskStatusAfterReload: 'unknown',
 		pingBeforeReload: true,
 		pingAfterReload: true,
+		heartbeatObserved: true,
 		bridgeSessionChanged: true,
+		backgroundRoundTripAfterReload: true,
 		pageReloaded: false,
 		executeApiCallCount: 1,
 		llmApiCallCount: 1,
 		consoleErrorCount: 0,
 		pageErrorCount: 0,
+		networkFailureCount: 0,
 		zipPath: 'packages/extension/.output/indofun-aigc-assistant-1.8.1-chrome.zip',
 		zipSha256: 'a'.repeat(64),
+		zipContentSha256: 'b'.repeat(64),
+		loadedContentSha256: 'b'.repeat(64),
 	}
 }
 
@@ -49,20 +56,33 @@ test('requires base URL, extension path, and report path', () => {
 	}
 })
 
-test('accepts only the exact trusted localhost smoke origin', () => {
+test('accepts exactly the six trusted platform origins', () => {
 	for (const baseUrl of [
-		'http://127.0.0.1:4800',
+		'http://localhost:4800',
+		'http://127.0.0.1:4800/',
+		'https://dev.indofun.ai/',
+		'https://beta.indofun.ai',
+		'https://indofun.ai/',
+		'https://www.indofun.ai',
+	]) {
+		const parsed = parseSmokeArgs(
+			validArgs.map((arg) => (arg.startsWith('--base-url=') ? `--base-url=${baseUrl}` : arg))
+		)
+		assert.equal(parsed.baseUrl, new URL(baseUrl).origin)
+	}
+
+	for (const baseUrl of [
 		'http://localhost:4800/studio',
 		'https://localhost:4800',
 		'http://localhost:4801',
-		'https://indofun.ai',
+		'https://evil.example',
 	]) {
 		assert.throws(
 			() =>
 				parseSmokeArgs(
 					validArgs.map((arg) => (arg.startsWith('--base-url=') ? `--base-url=${baseUrl}` : arg))
 				),
-			/exactly http:\/\/localhost:4800/
+			/exact trusted platform origin/
 		)
 	}
 
@@ -120,6 +140,35 @@ test('requires extension version 1.8.1, protocol 2 origins, and capabilities', (
 			}),
 		/official origin/
 	)
+	assert.throws(
+		() =>
+			validateExtensionManifest({
+				...manifest,
+				externally_connectable: {
+					matches: [...manifest.externally_connectable.matches, 'https://evil.example/*'],
+				},
+			}),
+		/exactly the six official origins/
+	)
+})
+
+test('requires real AIGC platform markers and rejects the old smoke fixture', () => {
+	assert.doesNotThrow(() =>
+		assertAigcPlatformMarkers({
+			title: 'Indofun AIGC Studio · 一站式 AI 创作平台',
+			hasLoginPage: true,
+			hasAppPage: true,
+		})
+	)
+	assert.throws(
+		() =>
+			assertAigcPlatformMarkers({
+				title: 'AIGC Bridge Smoke Fixture',
+				hasLoginPage: false,
+				hasAppPage: false,
+			}),
+		/real Indofun AIGC platform page/
+	)
 })
 
 test('fails evidence validation for handshake, ACK, heartbeat, task status, or recovery failures', () => {
@@ -131,27 +180,50 @@ test('fails evidence validation for handshake, ACK, heartbeat, task status, or r
 		['ackObserved', false],
 		['terminalState', 'interrupted'],
 		['taskStatusBeforeReload', 'unknown'],
+		['taskStatusAfterReload', 'running'],
 		['pingBeforeReload', false],
 		['pingAfterReload', false],
+		['heartbeatObserved', false],
 		['bridgeSessionChanged', false],
+		['backgroundRoundTripAfterReload', false],
 		['pageReloaded', true],
 		['executeApiCallCount', 2],
 		['llmApiCallCount', 2],
 		['consoleErrorCount', 1],
 		['pageErrorCount', 1],
+		['networkFailureCount', 1],
+		['loadedContentSha256', 'c'.repeat(64)],
 	]
 
 	for (const [key, value] of failures) {
 		assert.throws(() => assertSmokeEvidence({ ...validEvidence(), [key]: value }), String(key))
 	}
-	for (const acceptedState of ['unknown', 'interrupted', 'completed']) {
+})
+
+test('requires an independently observed content heartbeat', () => {
+	assert.throws(
+		() => assertSmokeEvidence({ ...validEvidence(), heartbeatObserved: false }),
+		/heartbeatObserved/
+	)
+})
+
+test('requires a fresh unknown task status round-trip after reload', () => {
+	assert.throws(
+		() => assertSmokeEvidence({ ...validEvidence(), backgroundRoundTripAfterReload: false }),
+		/backgroundRoundTripAfterReload/
+	)
+})
+
+test('accepts real terminal or unknown original-task state after full reload without replay', () => {
+	for (const state of ['completed', 'interrupted', 'unknown']) {
 		assert.doesNotThrow(() =>
-			assertSmokeEvidence({ ...validEvidence(), taskStatusAfterReload: acceptedState })
+			assertSmokeEvidence({ ...validEvidence(), taskStatusAfterReload: state })
 		)
 	}
 })
 
 test('returns a non-zero CLI result for every critical smoke failure', async () => {
+	const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'bridge-cli-failure-test-'))
 	const criticalFailures = [
 		['handshake', new Error('handshake failed')],
 		['injection', new Error('injection failed')],
@@ -160,15 +232,24 @@ test('returns a non-zero CLI result for every critical smoke failure', async () 
 		['task-status', { ...validEvidence(), taskStatusBeforeReload: 'unknown' }],
 	]
 
-	for (const [label, failure] of criticalFailures) {
-		const result = await runSmokeCli(validArgs, {
-			runSmoke: async () => {
-				if (failure instanceof Error) throw failure
-				return failure
-			},
-			writeReport: async () => assert.fail(`${label} must not write a passing report`),
-		})
-		assert.equal(result.exitCode, 1, label)
+	try {
+		const args = validArgs.map((arg) =>
+			arg.startsWith('--report-path=')
+				? `--report-path=${path.join(temporaryDirectory, 'report.json')}`
+				: arg
+		)
+		for (const [label, failure] of criticalFailures) {
+			const result = await runSmokeCli(args, {
+				runSmoke: async () => {
+					if (failure instanceof Error) throw failure
+					return failure
+				},
+				writeReport: async () => assert.fail(`${label} must not write a passing report`),
+			})
+			assert.equal(result.exitCode, 1, label)
+		}
+	} finally {
+		await rm(temporaryDirectory, { recursive: true, force: true })
 	}
 })
 
@@ -176,15 +257,99 @@ test('builds an allowlisted artifact report without tokens, prompts, tasks, or p
 	const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'bridge-report-test-'))
 	try {
 		const reportPath = path.join(temporaryDirectory, 'report.json')
-		const report = buildArtifactReport(validEvidence(), reportPath)
+		const report = buildArtifactReport(validEvidence(), reportPath, {
+			runId: 'run-123',
+			completedAt: '2026-07-13T15:00:00.000Z',
+		})
 		const serialized = JSON.stringify(report)
 
 		assert.equal(report.artifactReportPath, reportPath)
 		assert.equal(report.protocolVersion, 2)
 		assert.equal(report.executeApiCallCount, 1)
 		assert.equal(report.zipSha256, 'a'.repeat(64))
+		assert.equal(report.loadedContentSha256, 'b'.repeat(64))
+		assert.equal(report.runId, 'run-123')
+		assert.equal(report.completedAt, '2026-07-13T15:00:00.000Z')
 		assert.doesNotMatch(serialized, /apiKey|authorization|token|prompt|pageContent|safe read-only/i)
 		assert.equal(Object.hasOwn(report, 'task'), false)
+	} finally {
+		await rm(temporaryDirectory, { recursive: true, force: true })
+	}
+})
+
+test('removes a stale PASS report before a failing run', async () => {
+	const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'bridge-stale-report-test-'))
+	try {
+		const reportPath = path.join(temporaryDirectory, 'report.json')
+		await writeFile(reportPath, '{"status":"PASS"}\n')
+		const args = validArgs.map((arg) =>
+			arg.startsWith('--report-path=') ? `--report-path=${reportPath}` : arg
+		)
+		const result = await runSmokeCli(args, {
+			runSmoke: async () => {
+				throw new Error('expected smoke failure')
+			},
+		})
+		assert.equal(result.exitCode, 1)
+		await assert.rejects(readFile(reportPath, 'utf8'), /ENOENT/)
+	} finally {
+		await rm(temporaryDirectory, { recursive: true, force: true })
+	}
+})
+
+test('writes a successful report atomically with run identity', async () => {
+	const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'bridge-atomic-report-test-'))
+	try {
+		const reportPath = path.join(temporaryDirectory, 'report.json')
+		const args = validArgs.map((arg) =>
+			arg.startsWith('--report-path=') ? `--report-path=${reportPath}` : arg
+		)
+		const result = await runSmokeCli(args, {
+			runSmoke: async () => validEvidence(),
+			randomUUID: () => 'run-atomic',
+			now: () => new Date('2026-07-13T15:01:00.000Z'),
+		})
+		assert.equal(result.exitCode, 0)
+		const report = JSON.parse(await readFile(reportPath, 'utf8'))
+		assert.equal(report.runId, 'run-atomic')
+		assert.equal(report.completedAt, '2026-07-13T15:01:00.000Z')
+		assert.deepEqual(await readdir(temporaryDirectory), ['report.json'])
+	} finally {
+		await rm(temporaryDirectory, { recursive: true, force: true })
+	}
+})
+
+test('requires the exact versioned zip filename', async () => {
+	const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'bridge-exact-zip-test-'))
+	try {
+		const extensionPath = path.join(temporaryDirectory, 'chrome-mv3')
+		await mkdir(extensionPath)
+		await writeFile(path.join(temporaryDirectory, 'decoy-1.8.1.zip'), 'decoy')
+		await assert.rejects(verifyVersionedZip(extensionPath), /exact extension zip/)
+	} finally {
+		await rm(temporaryDirectory, { recursive: true, force: true })
+	}
+})
+
+test('rejects a zip whose extracted directory content differs from the loaded build', async () => {
+	const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'bridge-zip-hash-test-'))
+	try {
+		const extensionPath = path.join(temporaryDirectory, 'chrome-mv3')
+		await mkdir(extensionPath)
+		await writeFile(path.join(extensionPath, 'manifest.json'), 'loaded')
+		await writeFile(
+			path.join(temporaryDirectory, 'indofun-aigc-assistant-1.8.1-chrome.zip'),
+			'archive'
+		)
+		await assert.rejects(
+			verifyVersionedZip(extensionPath, {
+				extractZip: async (_zipPath, destination) => {
+					await cp(extensionPath, destination, { recursive: true })
+					await writeFile(path.join(destination, 'manifest.json'), 'different')
+				},
+			}),
+			/content hash does not match/
+		)
 	} finally {
 		await rm(temporaryDirectory, { recursive: true, force: true })
 	}

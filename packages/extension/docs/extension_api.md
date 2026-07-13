@@ -80,6 +80,22 @@ Each logical task gets one stable `requestId`. Receiving ACK means the extension
 
 Only one task lease can be active across side panel, Hub, legacy page API, and protocol v2. `PAGE_AGENT_BUSY`, `PAGE_AGENT_TASK_INTERRUPTED`, `PAGE_AGENT_EXTENSION_CONTEXT_INVALIDATED`, and `PAGE_AGENT_BRIDGE_HEARTBEAT_TIMEOUT` are stable recovery signals, not permission to replay.
 
+### Release verification smoke
+
+Run the packaged bridge smoke against a real approved AIGC page:
+
+```bash
+npm run smoke:aigc-bridge -- \
+    --base-url=https://dev.indofun.ai/ \
+    --extension-path=packages/extension/.output/chrome-mv3
+```
+
+The smoke accepts only the six exact origins listed above. For `localhost:4800` or `127.0.0.1:4800`, an actual AIGC platform page must already be running there with the normal Studio login and app shells; the smoke does not serve or accept a synthetic platform fixture.
+
+The smoke loads the built unpacked extension in an isolated Chromium profile, uses a separate random-loopback-port deterministic LLM stub, keeps one read-only execution alive long enough to observe a real content heartbeat, then performs a full CDP uninstall/load of the same unpacked build. The still-loaded platform page must establish a new hello/session, ping successfully, preserve the original no-replay count, and return `unknown` for a fresh random `requestId` through the new background.
+
+The report path defaults to `artifacts/aigc-platform-bridge-smoke.json`. Each run removes stale evidence before launch and writes a successful report atomically with a unique `runId` and `completedAt`. The report contains only version, protocol, capability, timing, lifecycle, error-count, package-hash, and artifact-path evidence; it excludes credentials, prompts, task text, and page content.
+
 ## Installation
 
 ### 1. Install the browser extension
