@@ -484,6 +484,47 @@ describe('platform bridge content executor', () => {
 		expect(bus.posted.filter((item) => item.message.action === 'error')).toHaveLength(0)
 	})
 
+	it('fails both execute and stop closed when the terminal tombstone cannot be confirmed', async () => {
+		const bus = new BroadcastBus()
+		const mainWorld = bus.createWorld('main')
+		const contentWorld = bus.createWorld('content')
+		const execution = deferred<unknown>()
+		rawInstallPlatformBridgeContent(contentWorld, {
+			allowUnboundSession: true,
+			async sendRuntimeMessage(message) {
+				if (message.type === 'TASK_LEASE_ACQUIRE') {
+					return { ok: true, acquired: true, duplicate: false }
+				}
+				if (message.type === 'TASK_LEASE_FINALIZE') {
+					return { ok: true, status: 'unknown' }
+				}
+				return { ok: true }
+			},
+			createAgent: () => new TestAgent([], execution.promise),
+			async saveAppearance() {},
+		})
+		let operation = 0
+		const session = installPlatformBridgeMain(mainWorld, {
+			createOperationId: () => `operation-${++operation}`,
+		}).bindSession({ bridgeSessionId: 'session-current', clientInstanceId: 'client-current' })
+		const executePromise = session.execute({
+			requestId: 'task-1',
+			clientInstanceId: 'client-current',
+			task: 'Open the dashboard',
+			config: { baseURL: 'https://indofun.ai', model: 'gpt-5' },
+		})
+		await flushPromises()
+		const stopPromise = session.stop('task-1')
+
+		await expect(executePromise).rejects.toMatchObject({ code: 'PAGE_AGENT_TASK_INTERRUPTED' })
+		await expect(stopPromise).rejects.toMatchObject({ code: 'PAGE_AGENT_TASK_INTERRUPTED' })
+		expect(
+			bus.posted.some(
+				(item) => item.message.action === 'result' && item.message.payload?.state === 'stopped'
+			)
+		).toBe(false)
+	})
+
 	it.each(['stop', 'completion'] as const)(
 		'suppresses an in-flight heartbeat after task %s',
 		async (terminalMode) => {

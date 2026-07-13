@@ -171,7 +171,7 @@ export function installPlatformBridgeContent(
 		action: 'result' | 'error',
 		value: unknown
 	) {
-		if (record.terminal) return
+		if (record.terminal) return false
 		record.terminal = true
 		if (record.heartbeatTimer !== null) clearInterval(record.heartbeatTimer)
 		activeTasks.delete(record.request.requestId)
@@ -180,11 +180,12 @@ export function installPlatformBridgeContent(
 		} catch {
 			record.agent?.dispose()
 			post(record.request, 'error', { errorCode: 'PAGE_AGENT_TASK_INTERRUPTED' })
-			return
+			return false
 		}
 		rememberTaskState(record.request.requestId, state)
 		record.agent?.dispose()
 		post(record.request, action, value)
+		return true
 	}
 
 	async function heartbeat(record: TaskRecord) {
@@ -316,7 +317,11 @@ export function installPlatformBridgeContent(
 		const record = activeTasks.get(request.requestId)
 		if (record) {
 			record.agent?.stop()
-			await finishTask(record, 'interrupted', 'result', { state: 'stopped' })
+			const finalized = await finishTask(record, 'interrupted', 'result', { state: 'stopped' })
+			if (!finalized) {
+				post(request, 'error', { errorCode: 'PAGE_AGENT_TASK_INTERRUPTED' })
+				return
+			}
 			post(request, 'result', { state: 'stopped' })
 			return
 		}
