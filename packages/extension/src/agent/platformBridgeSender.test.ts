@@ -98,10 +98,9 @@ describe('platform bridge Chrome sender validation', () => {
 		'https://beta.indofun.ai/studio',
 		'https://indofun.ai.evil.example/studio',
 	])('rejects a tab URL whose origin does not match sender.url: %s', (url) => {
-		expect(
-			validatePlatformSender(
-				sender({ tab: { id: 42, url } as chrome.tabs.Tab })
-			)
-		).toEqual({ ok: false, reason: 'tab_origin_mismatch' })
+		expect(validatePlatformSender(sender({ tab: { id: 42, url } as chrome.tabs.Tab }))).toEqual({
+			ok: false,
+			reason: 'tab_origin_mismatch',
+		})
 	})
 })
