@@ -7,6 +7,11 @@ import {
 	isLegacyOpenHubMessage,
 	legacyOpenHubFailure,
 } from '@/agent/platformBridge.background'
+import {
+	createTaskLeaseManager,
+	createTaskLeaseMessageHandler,
+	isTaskLeaseInternalMessage,
+} from '@/agent/taskLease.background'
 
 export default defineBackground(() => {
 	console.log('[Background] Service Worker started')
@@ -25,6 +30,13 @@ export default defineBackground(() => {
 	})
 
 	// message proxy
+	const taskLeaseMessages = createTaskLeaseMessageHandler({
+		manager: createTaskLeaseManager({
+			storage: chrome.storage.session,
+			now: () => Date.now(),
+		}),
+		runtimeId: chrome.runtime.id,
+	})
 
 	chrome.runtime.onMessage.addListener((message, sender, sendResponse): true | undefined => {
 		if (message.type === 'TAB_CONTROL') {
@@ -33,6 +45,12 @@ export default defineBackground(() => {
 			return handlePageControlMessage(message, sender, sendResponse)
 		} else if (message.type === 'LLM_FETCH') {
 			return handleLlmFetchMessage(message, sendResponse)
+		} else if (isTaskLeaseInternalMessage(message)) {
+			void taskLeaseMessages
+				.handleInternalMessage(message, sender)
+				.then(sendResponse)
+				.catch(() => sendResponse({ ok: false, errorCode: 'PAGE_AGENT_INTERNAL_ERROR' }))
+			return true
 		} else {
 			sendResponse({ error: 'Unknown message type' })
 			return
