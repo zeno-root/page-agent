@@ -9,6 +9,7 @@ const pageControllerState = vi.hoisted(() => ({
 	throwOnDispose: false,
 	rejectOnDispose: false,
 	rejectOnHideMask: false,
+	showMaskCalls: 0,
 }))
 
 vi.mock('@page-agent/page-controller', () => {
@@ -24,7 +25,9 @@ vi.mock('@page-agent/page-controller', () => {
 
 		initMask() {}
 
-		async showMask() {}
+		async showMask() {
+			pageControllerState.showMaskCalls += 1
+		}
 
 		async hideMask() {
 			if (pageControllerState.rejectOnHideMask) {
@@ -96,6 +99,7 @@ describe('RemotePageController content script runtime guards', () => {
 		pageControllerState.throwOnDispose = false
 		pageControllerState.rejectOnDispose = false
 		pageControllerState.rejectOnHideMask = false
+		pageControllerState.showMaskCalls = 0
 	})
 
 	it('skips startup when extension runtime APIs are unavailable', () => {
@@ -178,5 +182,27 @@ describe('RemotePageController content script runtime guards', () => {
 		pageControllerState.rejectOnHideMask = true
 
 		await expect(vi.advanceTimersByTimeAsync(500)).resolves.toBeDefined()
+	})
+
+	it('keeps official platform controls interactive while an agent is running', async () => {
+		vi.useFakeTimers()
+		;(window as any).happyDOM.setURL('http://127.0.0.1:4800/index.html')
+		installChromeMock()
+		initPageController()
+
+		await vi.advanceTimersByTimeAsync(500)
+
+		expect(pageControllerState.showMaskCalls).toBe(0)
+	})
+
+	it('continues blocking user input on ordinary target pages while an agent is running', async () => {
+		vi.useFakeTimers()
+		;(window as any).happyDOM.setURL('https://example.test/')
+		installChromeMock()
+		initPageController()
+
+		await vi.advanceTimersByTimeAsync(500)
+
+		expect(pageControllerState.showMaskCalls).toBe(1)
 	})
 })

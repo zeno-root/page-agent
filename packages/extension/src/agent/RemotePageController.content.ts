@@ -4,6 +4,7 @@
 import { PageController } from '@page-agent/page-controller'
 
 import { shouldStopContentPolling } from './contentRuntimeGuards'
+import { isTrustedIndofunAigcOrigin } from './pageBridgeAuth'
 import {
 	EXECUTE_JAVASCRIPT_MAX_RESULT_LENGTH,
 	EXECUTE_JAVASCRIPT_TIMEOUT_MS,
@@ -11,6 +12,7 @@ import {
 } from './executeJavascriptPolicy'
 
 export function initPageController() {
+	const keepPlatformControlsInteractive = isTrustedIndofunAigcOrigin(window.location.href)
 	let pageController: PageController | null = null
 	let intervalID: number | null = null
 	let stopped = false
@@ -102,7 +104,10 @@ export function initPageController() {
 			const currentTabId = (await storageLocal.get('currentTabId')).currentTabId
 
 			const shouldShowMask =
-				isAgentRunning && agentInTouch && currentTabId === (await myTabIdPromise)
+				!keepPlatformControlsInteractive &&
+				isAgentRunning &&
+				agentInTouch &&
+				currentTabId === (await myTabIdPromise)
 
 			if (shouldShowMask) {
 				const pc = getPC()
