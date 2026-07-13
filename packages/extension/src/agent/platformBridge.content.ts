@@ -338,19 +338,46 @@ export function installPlatformBridgeContent(
 		let status: any
 		try {
 			status = await deps.sendRuntimeMessage({ type: 'TASK_STATUS', requestId: request.requestId })
-			if (status?.ok === true && status.status === 'running') {
-				await deps.sendRuntimeMessage({
+			if (status?.ok !== true) {
+				post(request, 'error', { errorCode: stableRuntimeErrorCode(status?.errorCode) })
+				return
+			}
+			if (!isTaskStatus(status.status)) {
+				post(request, 'error', { errorCode: 'PAGE_AGENT_PROTOCOL_INCOMPATIBLE' })
+				return
+			}
+			if (status.status === 'running') {
+				const finalized = await deps.sendRuntimeMessage({
 					type: 'TASK_LEASE_FINALIZE',
 					requestId: request.requestId,
 					state: 'interrupted',
 				})
+				if (finalized?.ok === true && finalized.status === 'interrupted') {
+					rememberTaskState(request.requestId, 'interrupted')
+					post(request, 'result', { state: 'stopped' })
+					return
+				}
+				if (finalized?.ok === true && finalized.status === 'completed') {
+					rememberTaskState(request.requestId, 'completed')
+					post(request, 'result', { state: 'unknown' })
+					return
+				}
+				post(request, 'error', {
+					errorCode:
+						finalized?.ok === false
+							? stableRuntimeErrorCode(finalized.errorCode)
+							: 'PAGE_AGENT_TASK_INTERRUPTED',
+				})
+				return
+			}
+			if (status.status === 'interrupted') {
 				rememberTaskState(request.requestId, 'interrupted')
 				post(request, 'result', { state: 'stopped' })
 				return
 			}
-			if (status?.ok === true && status.status === 'interrupted') {
-				rememberTaskState(request.requestId, 'interrupted')
-				post(request, 'result', { state: 'stopped' })
+			if (status.status === 'completed') {
+				rememberTaskState(request.requestId, 'completed')
+				post(request, 'result', { state: 'unknown' })
 				return
 			}
 		} catch (error) {

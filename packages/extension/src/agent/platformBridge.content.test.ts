@@ -446,6 +446,94 @@ describe('platform bridge content executor', () => {
 		expect(target.posted.some((item) => item.message.payload?.late)).toBe(false)
 	})
 
+	it.each([
+		['confirmed interrupted', { ok: true, status: 'interrupted' }, 'stopped'],
+		['rejected', { ok: false, errorCode: 'PAGE_AGENT_TASK_INTERRUPTED' }, 'error'],
+		['unknown', { ok: true, status: 'unknown' }, 'error'],
+		['malformed', { ok: true }, 'error'],
+		['completed concurrently', { ok: true, status: 'completed' }, 'unknown'],
+		['throw', new Error('finalize storage failure'), 'error'],
+	] as const)(
+		'detached running stop handles finalize %s without reporting a false stopped state',
+		async (_name, finalizeResponse, expected) => {
+			const target = new TestWindow()
+			installPlatformBridgeContent(target, {
+				async sendRuntimeMessage(message) {
+					if (message.type === 'TASK_STATUS') return { ok: true, status: 'running' }
+					if (message.type === 'TASK_LEASE_FINALIZE') {
+						if (finalizeResponse instanceof Error) throw finalizeResponse
+						return finalizeResponse
+					}
+					return { ok: true }
+				},
+				createAgent: vi.fn(),
+				async saveAppearance() {},
+			})
+
+			target.emitMessage(request('stop', { operationId: 'detached-stop' }))
+			await flushPromises()
+			const response = target.posted.at(-1)?.message
+			if (expected === 'stopped' || expected === 'unknown') {
+				expect(response).toMatchObject({
+					action: 'result',
+					payload: { state: expected },
+				})
+			} else {
+				expect(response).toMatchObject({
+					action: 'error',
+					error: { errorCode: 'PAGE_AGENT_TASK_INTERRUPTED' },
+				})
+			}
+			expect(
+				target.posted.some(
+					(item) => item.message.action === 'result' && item.message.payload?.state === 'stopped'
+				)
+			).toBe(expected === 'stopped')
+		}
+	)
+
+	it('maps detached terminal task statuses consistently and caches confirmed terminal states', async () => {
+		const target = new TestWindow()
+		const statusCalls = new Map<string, number>()
+		installPlatformBridgeContent(target, {
+			async sendRuntimeMessage(message) {
+				if (message.type === 'TASK_STATUS') {
+					const requestId = String(message.requestId)
+					statusCalls.set(requestId, (statusCalls.get(requestId) || 0) + 1)
+					return {
+						ok: true,
+						status:
+							requestId === 'detached-interrupted'
+								? 'interrupted'
+								: requestId === 'detached-completed'
+									? 'completed'
+									: 'unknown',
+					}
+				}
+				return { ok: true }
+			},
+			createAgent: vi.fn(),
+			async saveAppearance() {},
+		})
+
+		for (const [requestId, expectedStop, expectedStatus] of [
+			['detached-interrupted', 'stopped', 'interrupted'],
+			['detached-completed', 'unknown', 'completed'],
+			['detached-unknown', 'unknown', 'unknown'],
+		] as const) {
+			target.emitMessage(request('stop', { requestId, operationId: `stop-${requestId}` }))
+			await flushPromises()
+			expect(target.posted.at(-1)?.message.payload).toEqual({ state: expectedStop })
+			target.emitMessage(request('taskStatus', { requestId, operationId: `status-${requestId}` }))
+			await flushPromises()
+			expect(target.posted.at(-1)?.message.payload).toEqual({ state: expectedStatus })
+		}
+
+		expect(statusCalls.get('detached-interrupted')).toBe(1)
+		expect(statusCalls.get('detached-completed')).toBe(1)
+		expect(statusCalls.get('detached-unknown')).toBe(2)
+	})
+
 	it('settles execute and stop promises as stopped regardless of the late agent rejection order', async () => {
 		const bus = new BroadcastBus()
 		const mainWorld = bus.createWorld('main')
