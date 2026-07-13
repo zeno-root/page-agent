@@ -92,7 +92,7 @@ export function createLegacyOpenHubExternalHandler(deps: {
 	handleExternalMessage(
 		message: unknown,
 		sender: chrome.runtime.MessageSender
-	): Promise<{ ok: true } | undefined>
+	): Promise<LegacyOpenHubResponse | undefined>
 } {
 	return {
 		async handleExternalMessage(message, sender) {
@@ -101,11 +101,28 @@ export function createLegacyOpenHubExternalHandler(deps: {
 			const validatedSender = validatePlatformSender(sender)
 			if (!validatedSender.ok) return
 
-			await deps.openHub(message.wsPort)
-			await deps.removeTab(validatedSender.tabId)
+			try {
+				await deps.openHub(message.wsPort)
+			} catch {
+				return legacyOpenHubFailure()
+			}
+
+			try {
+				void deps.removeTab(validatedSender.tabId).catch(() => {})
+			} catch {
+				// Launcher tab cleanup is best-effort after the Hub is open.
+			}
 			return { ok: true }
 		},
 	}
+}
+
+export type LegacyOpenHubResponse =
+	| { ok: true }
+	| { ok: false; errorCode: 'PAGE_AGENT_OPEN_HUB_FAILED' }
+
+export function legacyOpenHubFailure(): LegacyOpenHubResponse {
+	return { ok: false, errorCode: 'PAGE_AGENT_OPEN_HUB_FAILED' }
 }
 
 export function isLegacyOpenHubMessage(

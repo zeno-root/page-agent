@@ -5,6 +5,7 @@ import {
 	createLegacyOpenHubExternalHandler,
 	createPlatformBridgeBackground,
 	isLegacyOpenHubMessage,
+	legacyOpenHubFailure,
 } from '@/agent/platformBridge.background'
 
 export default defineBackground(() => {
@@ -52,7 +53,10 @@ export default defineBackground(() => {
 
 	chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => {
 		if (isLegacyOpenHubMessage(message)) {
-			void legacyOpenHub.handleExternalMessage(message, sender).then(sendResponse)
+			void legacyOpenHub
+				.handleExternalMessage(message, sender)
+				.then(sendResponse)
+				.catch(() => sendResponse(legacyOpenHubFailure()))
 			return true
 		}
 
