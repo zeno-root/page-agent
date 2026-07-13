@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
 	TASK_LEASE_STORAGE_KEY,
+	TASK_TERMINAL_LEDGER_STORAGE_KEY,
 	TaskLeaseBusyError,
 	createTaskLeaseManager,
 	createTaskLeaseMessageHandler,
@@ -71,6 +72,7 @@ describe('background task lease manager', () => {
 			requestId: 'request-1',
 			clientInstanceId: 'client-1-reloaded',
 		})
+		if (!('lease' in first)) throw new Error('expected a running lease')
 
 		expect(first).toEqual({
 			acquired: true,
@@ -188,6 +190,7 @@ describe('background task lease manager', () => {
 			clientInstanceId: 'client-1',
 		})
 		const restartedWorker = createManager(storage, 5_000)
+		if (!('lease' in acquired)) throw new Error('expected a running lease')
 
 		await expect(
 			restartedWorker.manager.acquire({ requestId: 'request-1', clientInstanceId: 'client-1' })
@@ -214,6 +217,99 @@ describe('background task lease manager', () => {
 			startedAt: 0,
 			lastHeartbeatAt: 0,
 		})
+	})
+
+	it('persists terminal tombstones across manager reconstruction and never reacquires the same request', async () => {
+		const storage = new MemorySessionStorage()
+		const firstWorker = createManager(storage, 1_000)
+		await firstWorker.manager.acquire({ requestId: 'request-1', clientInstanceId: 'client-1' })
+		await firstWorker.manager.finalize('request-1', 'completed')
+
+		expect(storage.read(TASK_LEASE_STORAGE_KEY)).toBeUndefined()
+		expect(storage.read(TASK_TERMINAL_LEDGER_STORAGE_KEY)).toEqual([
+			{
+				requestId: 'request-1',
+				clientInstanceId: 'client-1',
+				state: 'completed',
+				finishedAt: 1_000,
+			},
+		])
+
+		const restartedWorker = createManager(storage, 2_000)
+		await expect(
+			restartedWorker.manager.acquire({ requestId: 'request-1', clientInstanceId: 'client-new' })
+		).resolves.toEqual({
+			acquired: false,
+			duplicate: true,
+			terminal: {
+				requestId: 'request-1',
+				clientInstanceId: 'client-1',
+				state: 'completed',
+				finishedAt: 1_000,
+			},
+		})
+		await expect(restartedWorker.manager.status('request-1')).resolves.toBe('completed')
+		await expect(
+			restartedWorker.manager.acquire({ requestId: 'request-2', clientInstanceId: 'client-2' })
+		).resolves.toMatchObject({ acquired: true, duplicate: false })
+	})
+
+	it('serializes finalize before duplicate acquire and maps expired leases to interrupted tombstones', async () => {
+		const harness = createManager()
+		await harness.manager.acquire({ requestId: 'request-1', clientInstanceId: 'client-1' })
+		const [finalized, duplicate] = await Promise.all([
+			harness.manager.finalize('request-1', 'interrupted'),
+			harness.manager.acquire({ requestId: 'request-1', clientInstanceId: 'client-2' }),
+		])
+		expect(finalized).toBe('interrupted')
+		expect(duplicate).toMatchObject({
+			acquired: false,
+			duplicate: true,
+			terminal: { state: 'interrupted' },
+		})
+
+		await harness.manager.acquire({ requestId: 'request-2', clientInstanceId: 'client-2' })
+		harness.setNow(30_000)
+		await expect(
+			harness.manager.acquire({ requestId: 'request-2', clientInstanceId: 'client-reloaded' })
+		).resolves.toMatchObject({
+			acquired: false,
+			duplicate: true,
+			terminal: { state: 'interrupted' },
+		})
+	})
+
+	it('bounds terminal tombstones to 100 sanitized entries and ignores malformed storage safely', async () => {
+		const harness = createManager()
+		for (let index = 0; index < 101; index++) {
+			harness.setNow(index)
+			await harness.manager.acquire({
+				requestId: `request-${index}`,
+				clientInstanceId: `client-${index}`,
+			})
+			await harness.manager.finalize(`request-${index}`, 'completed')
+		}
+		const ledger = harness.storage.read(TASK_TERMINAL_LEDGER_STORAGE_KEY) as Record<
+			string,
+			unknown
+		>[]
+		expect(ledger).toHaveLength(100)
+		expect(ledger[0]?.requestId).toBe('request-1')
+		expect(JSON.stringify(ledger)).not.toMatch(/prompt|token|url|content|config/i)
+
+		harness.storage.seed(TASK_TERMINAL_LEDGER_STORAGE_KEY, [
+			{ requestId: 'valid', clientInstanceId: 'client', state: 'completed', finishedAt: 1 },
+			{
+				requestId: 'bad',
+				clientInstanceId: 'client',
+				state: 'running',
+				finishedAt: 2,
+				token: 'secret',
+			},
+			'not-an-entry',
+		])
+		await expect(harness.manager.status('valid')).resolves.toBe('completed')
+		await expect(harness.manager.status('bad')).resolves.toBe('unknown')
 	})
 })
 
@@ -258,6 +354,37 @@ describe('background task lease internal messages', () => {
 		await expect(
 			handler.handleInternalMessage({ type: 'TASK_LEASE_DELETE_ALL' }, sender)
 		).resolves.toBeUndefined()
+	})
+
+	it('finalizes a matching lease atomically and exposes terminal duplicates and status', async () => {
+		const { manager } = createManager()
+		const handler = createTaskLeaseMessageHandler({ manager, runtimeId: 'extension-id' })
+		const sender = ownContentScriptSender()
+		await handler.handleInternalMessage(
+			{ type: 'TASK_LEASE_ACQUIRE', requestId: 'request-1', clientInstanceId: 'client-1' },
+			sender
+		)
+
+		await expect(
+			handler.handleInternalMessage(
+				{ type: 'TASK_LEASE_FINALIZE', requestId: 'request-1', state: 'completed' },
+				sender
+			)
+		).resolves.toEqual({ ok: true, status: 'completed' })
+		await expect(
+			handler.handleInternalMessage(
+				{ type: 'TASK_LEASE_ACQUIRE', requestId: 'request-1', clientInstanceId: 'client-2' },
+				sender
+			)
+		).resolves.toMatchObject({
+			ok: true,
+			acquired: false,
+			duplicate: true,
+			terminal: { state: 'completed' },
+		})
+		await expect(
+			handler.handleInternalMessage({ type: 'TASK_STATUS', requestId: 'request-1' }, sender)
+		).resolves.toEqual({ ok: true, status: 'completed' })
 	})
 
 	it.each([

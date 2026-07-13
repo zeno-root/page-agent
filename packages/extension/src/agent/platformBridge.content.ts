@@ -149,14 +149,19 @@ export function installPlatformBridgeContent(
 		deps.onResponse?.(response)
 	}
 
-	async function releaseTask(record: TaskRecord) {
+	async function finalizeTask(record: TaskRecord, state: 'completed' | 'interrupted') {
 		try {
-			await deps.sendRuntimeMessage({
-				type: 'TASK_LEASE_RELEASE',
+			const response = await deps.sendRuntimeMessage({
+				type: 'TASK_LEASE_FINALIZE',
 				requestId: record.request.requestId,
+				state,
 			})
+			if (response?.ok !== true || response.status !== state) {
+				throw new Error('Task finalization failed')
+			}
 		} catch {
-			// Context invalidation can make release impossible; the lease TTL remains the recovery bound.
+			// Keep the active lease when the terminal tombstone cannot be persisted.
+			throw new Error('Task finalization failed')
 		}
 	}
 
@@ -170,8 +175,14 @@ export function installPlatformBridgeContent(
 		record.terminal = true
 		if (record.heartbeatTimer !== null) clearInterval(record.heartbeatTimer)
 		activeTasks.delete(record.request.requestId)
+		try {
+			await finalizeTask(record, state)
+		} catch {
+			record.agent?.dispose()
+			post(record.request, 'error', { errorCode: 'PAGE_AGENT_TASK_INTERRUPTED' })
+			return
+		}
 		rememberTaskState(record.request.requestId, state)
-		await releaseTask(record)
 		record.agent?.dispose()
 		post(record.request, action, value)
 	}
@@ -232,6 +243,16 @@ export function installPlatformBridgeContent(
 			return
 		}
 		if (acquisition.duplicate === true) {
+			if (acquisition.terminal?.state === 'completed') {
+				rememberTaskState(request.requestId, 'completed')
+				post(request, 'result', { state: 'completed', reconciled: true, duplicate: true })
+				return
+			}
+			if (acquisition.terminal?.state === 'interrupted') {
+				rememberTaskState(request.requestId, 'interrupted')
+				post(request, 'error', { errorCode: 'PAGE_AGENT_TASK_INTERRUPTED' })
+				return
+			}
 			post(request, 'ack', { state: 'running', duplicate: true })
 			post(request, 'status_change', 'running')
 			return
@@ -295,9 +316,7 @@ export function installPlatformBridgeContent(
 		const record = activeTasks.get(request.requestId)
 		if (record) {
 			record.agent?.stop()
-			await finishTask(record, 'interrupted', 'error', {
-				errorCode: 'PAGE_AGENT_TASK_INTERRUPTED',
-			})
+			await finishTask(record, 'interrupted', 'result', { state: 'stopped' })
 			post(request, 'result', { state: 'stopped' })
 			return
 		}
@@ -316,9 +335,15 @@ export function installPlatformBridgeContent(
 			status = await deps.sendRuntimeMessage({ type: 'TASK_STATUS', requestId: request.requestId })
 			if (status?.ok === true && status.status === 'running') {
 				await deps.sendRuntimeMessage({
-					type: 'TASK_LEASE_RELEASE',
+					type: 'TASK_LEASE_FINALIZE',
 					requestId: request.requestId,
+					state: 'interrupted',
 				})
+				rememberTaskState(request.requestId, 'interrupted')
+				post(request, 'result', { state: 'stopped' })
+				return
+			}
+			if (status?.ok === true && status.status === 'interrupted') {
 				rememberTaskState(request.requestId, 'interrupted')
 				post(request, 'result', { state: 'stopped' })
 				return
@@ -461,6 +486,9 @@ function parseRequest(value: unknown):
 	) {
 		return { ok: false, correlation }
 	}
+	if (value.action === 'taskStatus' && !isSerializedWithinLimit(value, 16_384)) {
+		return { ok: false, correlation }
+	}
 	return { ok: true, request: value as unknown as BridgeRequest }
 }
 
@@ -489,8 +517,20 @@ function isBridgeAction(value: unknown): value is BridgeAction {
 	)
 }
 
-function isTaskStatus(value: unknown): value is 'running' | 'interrupted' | 'unknown' {
-	return value === 'running' || value === 'interrupted' || value === 'unknown'
+function isTaskStatus(
+	value: unknown
+): value is 'running' | 'completed' | 'interrupted' | 'unknown' {
+	return (
+		value === 'running' || value === 'completed' || value === 'interrupted' || value === 'unknown'
+	)
+}
+
+function isSerializedWithinLimit(value: unknown, maximumBytes: number): boolean {
+	try {
+		return new TextEncoder().encode(JSON.stringify(value)).byteLength <= maximumBytes
+	} catch {
+		return false
+	}
 }
 
 function stableRuntimeErrorCode(value: unknown): string {

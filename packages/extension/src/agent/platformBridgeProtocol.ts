@@ -28,6 +28,11 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 export function parsePlatformHello(value: unknown): PlatformHello | null {
 	if (!isPlainObject(value)) return null
+	try {
+		if (new TextEncoder().encode(JSON.stringify(value)).byteLength > 16_384) return null
+	} catch {
+		return null
+	}
 	if (value.type !== 'PAGE_AGENT_PLATFORM_HELLO') return null
 	if (value.protocolVersion !== PAGE_AGENT_PROTOCOL_VERSION) return null
 	if (typeof value.clientInstanceId !== 'string') return null

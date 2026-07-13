@@ -61,6 +61,29 @@ describe('platform bridge v2 protocol', () => {
 		})
 	})
 
+	it('accepts a 16384-byte serialized hello and rejects 16385 bytes or unserializable input', () => {
+		const exactHello = (size: number) => {
+			const base = {
+				type: 'PAGE_AGENT_PLATFORM_HELLO',
+				protocolVersion: 2,
+				clientInstanceId: 'client-1',
+				padding: '',
+			}
+			const baseBytes = new TextEncoder().encode(JSON.stringify(base)).byteLength
+			return { ...base, padding: 'x'.repeat(size - baseBytes) }
+		}
+		expect(parsePlatformHello(exactHello(16_384))).toMatchObject({ clientInstanceId: 'client-1' })
+		expect(parsePlatformHello(exactHello(16_385))).toBeNull()
+
+		const circular: Record<string, unknown> = {
+			type: 'PAGE_AGENT_PLATFORM_HELLO',
+			protocolVersion: 2,
+			clientInstanceId: 'client-1',
+		}
+		circular.self = circular
+		expect(parsePlatformHello(circular)).toBeNull()
+	})
+
 	it.each([
 		null,
 		[],

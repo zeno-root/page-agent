@@ -83,6 +83,10 @@ function deferred<T>() {
 	return { promise, resolve, reject }
 }
 
+function runtimeSuccess(message: Record<string, unknown>) {
+	return message.type === 'TASK_LEASE_FINALIZE' ? { ok: true, status: message.state } : { ok: true }
+}
+
 function request(
 	action: string,
 	options: {
@@ -169,9 +173,7 @@ class BroadcastWindow extends EventTarget {
 }
 
 async function flushPromises() {
-	await Promise.resolve()
-	await Promise.resolve()
-	await Promise.resolve()
+	for (let index = 0; index < 8; index++) await Promise.resolve()
 }
 
 describe('platform bridge content executor', () => {
@@ -197,7 +199,7 @@ describe('platform bridge content executor', () => {
 				if (message.type === 'TASK_LEASE_ACQUIRE') {
 					return { ok: true, acquired: true, duplicate: false }
 				}
-				return { ok: true }
+				return runtimeSuccess(message)
 			},
 			createAgent() {
 				calls.push('agent:create')
@@ -239,7 +241,11 @@ describe('platform bridge content executor', () => {
 
 		execution.resolve({ done: true })
 		await flushPromises()
-		expect(runtimeMessages.at(-1)).toEqual({ type: 'TASK_LEASE_RELEASE', requestId: 'task-1' })
+		expect(runtimeMessages.at(-1)).toEqual({
+			type: 'TASK_LEASE_FINALIZE',
+			requestId: 'task-1',
+			state: 'completed',
+		})
 		expect(target.posted.at(-1)?.message).toMatchObject({
 			action: 'result',
 			requestId: 'task-1',
@@ -260,7 +266,7 @@ describe('platform bridge content executor', () => {
 				if (message.type === 'TASK_LEASE_ACQUIRE') {
 					return { ok: true, acquired: true, duplicate: false }
 				}
-				return { ok: true }
+				return runtimeSuccess(message)
 			},
 			createAgent,
 			saveAppearance: () => appearance.promise,
@@ -286,14 +292,14 @@ describe('platform bridge content executor', () => {
 		expect(createAgent).not.toHaveBeenCalled()
 		expect(runtimeMessages.map((message) => message.type)).toEqual([
 			'TASK_LEASE_ACQUIRE',
-			'TASK_LEASE_RELEASE',
+			'TASK_LEASE_FINALIZE',
 		])
 		expect(target.posted).toContainEqual({
 			targetOrigin: 'https://indofun.ai',
 			message: expect.objectContaining({
 				operationId: 'operation-1',
-				action: 'error',
-				error: { errorCode: 'PAGE_AGENT_TASK_INTERRUPTED' },
+				action: 'result',
+				payload: { state: 'stopped' },
 			}),
 		})
 	})
@@ -325,6 +331,51 @@ describe('platform bridge content executor', () => {
 		])
 		expect(vi.getTimerCount()).toBe(0)
 	})
+
+	it.each(['completed', 'interrupted'] as const)(
+		'returns a persisted %s duplicate without creating or replaying an agent after controller reconstruction',
+		async (state) => {
+			const target = new TestWindow()
+			const createAgent = vi.fn()
+			installPlatformBridgeContent(target, {
+				async sendRuntimeMessage(message) {
+					if (message.type === 'TASK_LEASE_ACQUIRE') {
+						return {
+							ok: true,
+							acquired: false,
+							duplicate: true,
+							terminal: {
+								requestId: 'task-1',
+								clientInstanceId: 'client-current',
+								state,
+								finishedAt: 123,
+							},
+						}
+					}
+					return runtimeSuccess(message)
+				},
+				createAgent,
+				async saveAppearance() {},
+			})
+
+			target.emitMessage(request('execute', { operationId: 'duplicate-terminal' }))
+			await flushPromises()
+
+			expect(createAgent).not.toHaveBeenCalled()
+			expect(target.posted).toHaveLength(1)
+			expect(target.posted[0]?.message).toMatchObject(
+				state === 'completed'
+					? {
+							action: 'result',
+							payload: { state: 'completed', reconciled: true, duplicate: true },
+						}
+					: {
+							action: 'error',
+							error: { errorCode: 'PAGE_AGENT_TASK_INTERRUPTED' },
+						}
+			)
+		}
+	)
 
 	it('maps a conflicting lease to PAGE_AGENT_BUSY without creating an agent', async () => {
 		const target = new TestWindow()
@@ -359,7 +410,7 @@ describe('platform bridge content executor', () => {
 				if (message.type === 'TASK_LEASE_ACQUIRE') {
 					return { ok: true, acquired: true, duplicate: false }
 				}
-				return { ok: true }
+				return runtimeSuccess(message)
 			},
 			createAgent: () => agent,
 			async saveAppearance() {},
@@ -373,8 +424,8 @@ describe('platform bridge content executor', () => {
 		await flushPromises()
 
 		expect(agent.stopCalls).toBe(1)
-		expect(runtimeMessages.filter((item) => item.type === 'TASK_LEASE_RELEASE')).toEqual([
-			{ type: 'TASK_LEASE_RELEASE', requestId: 'task-1' },
+		expect(runtimeMessages.filter((item) => item.type === 'TASK_LEASE_FINALIZE')).toEqual([
+			{ type: 'TASK_LEASE_FINALIZE', requestId: 'task-1', state: 'interrupted' },
 		])
 		expect(
 			target.posted
@@ -385,14 +436,52 @@ describe('platform bridge content executor', () => {
 			targetOrigin: 'https://indofun.ai',
 			message: expect.objectContaining({
 				operationId: 'operation-1',
-				action: 'error',
-				error: { errorCode: 'PAGE_AGENT_TASK_INTERRUPTED' },
+				action: 'result',
+				payload: { state: 'stopped' },
 			}),
 		})
 		expect(vi.getTimerCount()).toBe(0)
 		execution.resolve({ late: true })
 		await flushPromises()
 		expect(target.posted.some((item) => item.message.payload?.late)).toBe(false)
+	})
+
+	it('settles execute and stop promises as stopped regardless of the late agent rejection order', async () => {
+		const bus = new BroadcastBus()
+		const mainWorld = bus.createWorld('main')
+		const contentWorld = bus.createWorld('content')
+		const execution = deferred<unknown>()
+		const agent = new TestAgent([], execution.promise)
+		rawInstallPlatformBridgeContent(contentWorld, {
+			allowUnboundSession: true,
+			async sendRuntimeMessage(message) {
+				if (message.type === 'TASK_LEASE_ACQUIRE') {
+					return { ok: true, acquired: true, duplicate: false }
+				}
+				return runtimeSuccess(message)
+			},
+			createAgent: () => agent,
+			async saveAppearance() {},
+		})
+		let operation = 0
+		const session = installPlatformBridgeMain(mainWorld, {
+			createOperationId: () => `operation-${++operation}`,
+		}).bindSession({ bridgeSessionId: 'session-current', clientInstanceId: 'client-current' })
+
+		const executePromise = session.execute({
+			requestId: 'task-1',
+			clientInstanceId: 'client-current',
+			task: 'Open the dashboard',
+			config: { baseURL: 'https://indofun.ai', model: 'gpt-5' },
+		})
+		await flushPromises()
+		const stopPromise = session.stop('task-1')
+		await expect(executePromise).resolves.toEqual({ state: 'stopped' })
+		await expect(stopPromise).resolves.toEqual({ state: 'stopped' })
+
+		execution.reject(new Error('late interruption'))
+		await flushPromises()
+		expect(bus.posted.filter((item) => item.message.action === 'error')).toHaveLength(0)
 	})
 
 	it.each(['stop', 'completion'] as const)(
@@ -409,7 +498,7 @@ describe('platform bridge content executor', () => {
 						return { ok: true, acquired: true, duplicate: false }
 					}
 					if (message.type === 'TASK_LEASE_HEARTBEAT') return heartbeat.promise
-					return { ok: true }
+					return runtimeSuccess(message)
 				},
 				createAgent: () => agent,
 				async saveAppearance() {},
@@ -443,7 +532,7 @@ describe('platform bridge content executor', () => {
 		installPlatformBridgeContent(target, {
 			async sendRuntimeMessage(message) {
 				if (message.type === 'TASK_STATUS') return { ok: true, status: 'interrupted' }
-				return { ok: true }
+				return runtimeSuccess(message)
 			},
 			createAgent: vi.fn(),
 			async saveAppearance(appearance) {
@@ -470,6 +559,36 @@ describe('platform bridge content executor', () => {
 				['appearance-op', { ok: true }],
 			])
 		)
+	})
+
+	it('accepts a 16384-byte taskStatus request and rejects 16385 bytes before runtime', async () => {
+		const target = new TestWindow()
+		const sendRuntimeMessage = vi.fn(async () => ({ ok: true, status: 'unknown' }))
+		installPlatformBridgeContent(target, {
+			sendRuntimeMessage,
+			createAgent: vi.fn(),
+			async saveAppearance() {},
+		})
+		const exactMessage = (size: number) => {
+			const base = request('taskStatus', { operationId: 'size-op', payload: { padding: '' } })
+			const baseBytes = new TextEncoder().encode(JSON.stringify(base)).byteLength
+			return {
+				...base,
+				payload: { padding: 'x'.repeat(size - baseBytes) },
+			}
+		}
+
+		target.emitMessage(exactMessage(16_384))
+		await flushPromises()
+		expect(sendRuntimeMessage).toHaveBeenCalledTimes(1)
+
+		target.emitMessage(exactMessage(16_385))
+		await flushPromises()
+		expect(sendRuntimeMessage).toHaveBeenCalledTimes(1)
+		expect(target.posted.at(-1)?.message).toMatchObject({
+			action: 'error',
+			error: { errorCode: 'PAGE_AGENT_PROTOCOL_INCOMPATIBLE' },
+		})
 	})
 
 	it('emits context-invalidated once and never replays execute', async () => {
@@ -510,7 +629,7 @@ describe('platform bridge content executor', () => {
 		})
 		const newRuntime = vi.fn(async (message: Record<string, unknown>) => {
 			if (message.type === 'TASK_STATUS') return { ok: true, status: 'unknown' }
-			return { ok: true }
+			return runtimeSuccess(message)
 		})
 		rawInstallPlatformBridgeContent(oldContentWorld, {
 			allowUnboundSession: false,
@@ -577,7 +696,7 @@ describe('platform bridge content executor', () => {
 					statusRequests.push(String(message.requestId))
 					return { ok: true, status: 'unknown' }
 				}
-				return { ok: true }
+				return runtimeSuccess(message)
 			},
 			createAgent: () => new TestAgent([], Promise.resolve({ done: true })),
 			async saveAppearance() {},
