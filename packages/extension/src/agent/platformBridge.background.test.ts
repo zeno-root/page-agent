@@ -38,6 +38,19 @@ function createSendMessageMock() {
 	return vi.fn(async (_tabId: number, _message: unknown) => undefined)
 }
 
+function deferred<T>() {
+	let resolve!: (value: T) => void
+	const promise = new Promise<T>((resolvePromise) => {
+		resolve = resolvePromise
+	})
+	return { promise, resolve }
+}
+
+async function flushPromises() {
+	await Promise.resolve()
+	await Promise.resolve()
+}
+
 function createBackground(
 	executeScript = createExecuteScriptMock(),
 	sendMessage = createSendMessageMock()
@@ -107,7 +120,8 @@ describe('platform bridge background hello', () => {
 		)
 		const { background } = createBackground(executeScript, sendMessage)
 
-		await expect(background.handleExternalMessage(hello(), sender())).resolves.toEqual({
+		const response = await background.handleExternalMessage(hello(), sender())
+		expect(response).toEqual({
 			ok: false,
 			errorCode: 'PAGE_AGENT_BRIDGE_INJECTION_BLOCKED',
 		})
@@ -117,9 +131,93 @@ describe('platform bridge background hello', () => {
 			files: ['content-scripts/content.js'],
 			world: 'ISOLATED',
 		})
-		expect(JSON.stringify(await background.handleExternalMessage(hello(), sender()))).not.toContain(
-			'Receiving end'
-		)
+		expect(JSON.stringify(response)).not.toContain('Receiving end')
+	})
+
+	it.each(['content injection', 'session init'] as const)(
+		'retries the same client after a transient $s failure',
+		async (failurePoint) => {
+			const events: string[] = []
+			let contentAttempts = 0
+			let sessionInitAttempts = 0
+			const executeScript = vi.fn(async (injection: unknown) => {
+				const world = (injection as { world?: string }).world === 'ISOLATED' ? 'content' : 'main'
+				events.push(world)
+				if (
+					world === 'content' &&
+					++contentAttempts === 1 &&
+					failurePoint === 'content injection'
+				) {
+					throw new Error('transient content injection failure')
+				}
+				return [] as chrome.scripting.InjectionResult<unknown>[]
+			})
+			const sendMessage = vi.fn(async (_tabId: number, message: unknown) => {
+				const sessionInit = message as { bridgeSessionId: string }
+				events.push(`init:${sessionInit.bridgeSessionId}`)
+				if (++sessionInitAttempts === 1 && failurePoint === 'session init') {
+					throw new Error('transient session init failure')
+				}
+				return undefined
+			})
+			const { background } = createBackground(executeScript, sendMessage)
+
+			await expect(
+				background.handleExternalMessage(hello('retry-client'), sender())
+			).resolves.toEqual({
+				ok: false,
+				errorCode: 'PAGE_AGENT_BRIDGE_INJECTION_BLOCKED',
+			})
+			const retryStart = events.length
+			await expect(
+				background.handleExternalMessage(hello('retry-client'), sender())
+			).resolves.toMatchObject({
+				ok: true,
+				bridgeSessionId: 'bridge-session-2',
+			})
+
+			expect(events.slice(retryStart)).toEqual(['content', 'init:bridge-session-2', 'main'])
+		}
+	)
+
+	it('serializes different client initialization chains within one tab', async () => {
+		const firstInit = deferred<undefined>()
+		const events: string[] = []
+		const executeScript = vi.fn(async (injection: unknown) => {
+			events.push((injection as { world?: string }).world === 'ISOLATED' ? 'content' : 'main')
+			return [] as chrome.scripting.InjectionResult<unknown>[]
+		})
+		let initCalls = 0
+		const sendMessage = vi.fn(async (_tabId: number, message: unknown) => {
+			const sessionInit = message as { clientInstanceId: string }
+			events.push(`init:${sessionInit.clientInstanceId}:start`)
+			if (++initCalls === 1) await firstInit.promise
+			events.push(`init:${sessionInit.clientInstanceId}:end`)
+			return undefined
+		})
+		const { background } = createBackground(executeScript, sendMessage)
+
+		const first = background.handleExternalMessage(hello('client-a'), sender())
+		await flushPromises()
+		const second = background.handleExternalMessage(hello('client-b'), sender())
+		await flushPromises()
+		const executeCallsWhileFirstInitPending = executeScript.mock.calls.length
+		firstInit.resolve(undefined)
+		const [firstResponse, secondResponse] = await Promise.all([first, second])
+
+		expect(executeCallsWhileFirstInitPending).toBe(1)
+		expect(firstResponse).toMatchObject({ bridgeSessionId: 'bridge-session-1' })
+		expect(secondResponse).toMatchObject({ bridgeSessionId: 'bridge-session-2' })
+		expect(events).toEqual([
+			'content',
+			'init:client-a:start',
+			'init:client-a:end',
+			'main',
+			'content',
+			'init:client-b:start',
+			'init:client-b:end',
+			'main',
+		])
 	})
 
 	it('returns no capability response and performs no injection for an invalid sender', async () => {

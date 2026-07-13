@@ -34,6 +34,7 @@ export function createPlatformBridgeBackground(deps: {
 	): Promise<PlatformHelloResponse | undefined>
 } {
 	const sessions = new Map<string, Promise<PlatformHelloResponse>>()
+	const tabInitializationQueues = new Map<number, Promise<void>>()
 
 	return {
 		async handleExternalMessage(message, sender) {
@@ -48,10 +49,32 @@ export function createPlatformBridgeBackground(deps: {
 			if (existingSession) return existingSession
 
 			const bridgeSessionId = deps.randomUUID()
-			const session = injectBridge(validatedSender.tabId, bridgeSessionId, hello.clientInstanceId)
+			const session = enqueueTabInitialization(validatedSender.tabId, () =>
+				injectBridge(validatedSender.tabId, bridgeSessionId, hello.clientInstanceId)
+			)
 			sessions.set(sessionKey, session)
-			return session
+			const response = await session
+			if (!response.ok && sessions.get(sessionKey) === session) {
+				sessions.delete(sessionKey)
+			}
+			return response
 		},
+	}
+
+	function enqueueTabInitialization<T>(tabId: number, operation: () => Promise<T>): Promise<T> {
+		const previous = tabInitializationQueues.get(tabId)
+		const result = previous ? previous.then(operation) : operation()
+		const queueTail = result.then(
+			() => undefined,
+			() => undefined
+		)
+		tabInitializationQueues.set(tabId, queueTail)
+		void queueTail.then(() => {
+			if (tabInitializationQueues.get(tabId) === queueTail) {
+				tabInitializationQueues.delete(tabId)
+			}
+		})
+		return result
 	}
 
 	async function injectBridge(
