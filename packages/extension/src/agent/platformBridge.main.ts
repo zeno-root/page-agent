@@ -224,6 +224,7 @@ function createBoundSession(
 					channel: 'PAGE_AGENT_EXT_V2_REQUEST',
 					protocolVersion: PROTOCOL_VERSION,
 					bridgeSessionId: bound.bridgeSessionId,
+					clientInstanceId: bound.clientInstanceId,
 					requestId: input.requestId,
 					operationId: input.operationId,
 					action: input.action,

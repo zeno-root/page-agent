@@ -25,6 +25,7 @@ export type PlatformHelloResponse =
 export function createPlatformBridgeBackground(deps: {
 	runtimeVersion: string
 	scripting: Pick<typeof chrome.scripting, 'executeScript'>
+	tabs: Pick<typeof chrome.tabs, 'sendMessage'>
 	randomUUID: () => string
 }): {
 	handleExternalMessage(
@@ -47,7 +48,7 @@ export function createPlatformBridgeBackground(deps: {
 			if (existingSession) return existingSession
 
 			const bridgeSessionId = deps.randomUUID()
-			const session = injectBridge(validatedSender.tabId, bridgeSessionId)
+			const session = injectBridge(validatedSender.tabId, bridgeSessionId, hello.clientInstanceId)
 			sessions.set(sessionKey, session)
 			return session
 		},
@@ -55,13 +56,20 @@ export function createPlatformBridgeBackground(deps: {
 
 	async function injectBridge(
 		tabId: number,
-		bridgeSessionId: string
+		bridgeSessionId: string,
+		clientInstanceId: string
 	): Promise<PlatformHelloResponse> {
 		try {
 			await deps.scripting.executeScript({
 				target: { tabId },
 				files: [CONTENT_SCRIPT_FILE],
 				world: 'ISOLATED',
+			})
+			await deps.tabs.sendMessage(tabId, {
+				type: 'PAGE_AGENT_PLATFORM_SESSION_INIT',
+				protocolVersion: PAGE_AGENT_PROTOCOL_VERSION,
+				bridgeSessionId,
+				clientInstanceId,
 			})
 			await deps.scripting.executeScript({
 				target: { tabId },

@@ -24,13 +24,17 @@ export default defineContentScript({
 		console.debug(`${DEBUG_PREFIX} Loaded on ${window.location.href}`)
 		initPageController()
 		initializePlatformAppearanceObserver()
-		if (isTrustedIndofunAigcOrigin(window.location.href)) initializeV2PlatformBridge()
+		if (isTrustedIndofunAigcOrigin(window.location.href)) {
+			initializeV2PlatformBridge({ allowUnboundSession: false })
+		}
 		void initializePageBridge()
 	},
 })
 
-function initializeV2PlatformBridge() {
+function initializeV2PlatformBridge(options: { allowUnboundSession: boolean }) {
 	installPlatformBridgeContent(window, {
+		...options,
+		runtimeMessages: chrome.runtime.onMessage,
 		sendRuntimeMessage: (message) => chrome.runtime.sendMessage(message),
 		createAgent(config) {
 			const { systemInstruction, ...agentConfig } = config

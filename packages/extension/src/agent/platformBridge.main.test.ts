@@ -141,6 +141,7 @@ describe('platform bridge main-world lifecycle', () => {
 					channel: 'PAGE_AGENT_EXT_V2_REQUEST',
 					protocolVersion: 2,
 					bridgeSessionId: 'session-current',
+					clientInstanceId: 'client-current',
 					requestId: 'execute-1',
 					operationId: 'operation-1',
 					action: 'execute',

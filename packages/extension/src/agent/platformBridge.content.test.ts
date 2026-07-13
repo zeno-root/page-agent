@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as platformBridgeContent from './platformBridge.content'
+import { type PageAgentExtV2Factory, installPlatformBridgeMain } from './platformBridge.main'
 
-const { installPlatformBridgeContent } = platformBridgeContent
+const rawInstallPlatformBridgeContent = platformBridgeContent.installPlatformBridgeContent
+const installPlatformBridgeContent = (
+	target: Parameters<typeof rawInstallPlatformBridgeContent>[0],
+	deps: Parameters<typeof rawInstallPlatformBridgeContent>[1]
+) => rawInstallPlatformBridgeContent(target, { ...deps, allowUnboundSession: true })
 
 class TestWindow extends EventTarget {
 	readonly location = { origin: 'https://indofun.ai' }
@@ -90,6 +95,7 @@ function request(
 		channel: 'PAGE_AGENT_EXT_V2_REQUEST',
 		protocolVersion: 2,
 		bridgeSessionId: 'session-current',
+		clientInstanceId: 'client-current',
 		requestId: options.requestId ?? 'task-1',
 		operationId: Object.hasOwn(options, 'operationId') ? options.operationId : 'operation-1',
 		action,
@@ -102,6 +108,63 @@ function request(
 						config: { baseURL: 'https://indofun.ai', model: 'gpt-5' },
 					}
 				: undefined),
+	}
+}
+
+class TestRuntimeMessages {
+	private readonly listeners = new Set<(message: unknown) => void>()
+
+	addListener(listener: (message: unknown) => void): void {
+		this.listeners.add(listener)
+	}
+
+	removeListener(listener: (message: unknown) => void): void {
+		this.listeners.delete(listener)
+	}
+
+	emit(message: unknown): void {
+		for (const listener of this.listeners) listener(message)
+	}
+}
+
+class BroadcastBus {
+	readonly worlds: BroadcastWindow[] = []
+	readonly posted: { sender: string; message: any; targetOrigin: string }[] = []
+
+	createWorld(name: string): BroadcastWindow {
+		const world = new BroadcastWindow(name, this)
+		this.worlds.push(world)
+		return world
+	}
+
+	broadcast(sender: BroadcastWindow, message: unknown, targetOrigin: string): void {
+		this.posted.push({ sender: sender.name, message, targetOrigin })
+		for (const world of this.worlds) world.emitBroadcast(message)
+	}
+}
+
+class BroadcastWindow extends EventTarget {
+	readonly location = { origin: 'https://indofun.ai' }
+	PAGE_AGENT_EXT_V2?: PageAgentExtV2Factory
+
+	constructor(
+		readonly name: string,
+		private readonly bus: BroadcastBus
+	) {
+		super()
+	}
+
+	postMessage(message: unknown, targetOrigin: string): void {
+		this.bus.broadcast(this, message, targetOrigin)
+	}
+
+	emitBroadcast(data: unknown): void {
+		const event = new Event('message')
+		Object.defineProperties(event, {
+			data: { value: data },
+			source: { value: this },
+		})
+		this.dispatchEvent(event)
 	}
 }
 
@@ -435,6 +498,73 @@ describe('platform bridge content executor', () => {
 		})
 	})
 
+	it('lets only the newly background-bound content world answer after an extension reload', async () => {
+		const bus = new BroadcastBus()
+		const mainWorld = bus.createWorld('main')
+		const oldContentWorld = bus.createWorld('old-content')
+		const newContentWorld = bus.createWorld('new-content')
+		const oldRuntimeMessages = new TestRuntimeMessages()
+		const newRuntimeMessages = new TestRuntimeMessages()
+		const oldRuntime = vi.fn(async () => {
+			throw new Error('Extension context invalidated.')
+		})
+		const newRuntime = vi.fn(async (message: Record<string, unknown>) => {
+			if (message.type === 'TASK_STATUS') return { ok: true, status: 'unknown' }
+			return { ok: true }
+		})
+		rawInstallPlatformBridgeContent(oldContentWorld, {
+			allowUnboundSession: false,
+			runtimeMessages: oldRuntimeMessages,
+			sendRuntimeMessage: oldRuntime,
+			createAgent: vi.fn(),
+			async saveAppearance() {},
+		})
+		rawInstallPlatformBridgeContent(newContentWorld, {
+			allowUnboundSession: false,
+			runtimeMessages: newRuntimeMessages,
+			sendRuntimeMessage: newRuntime,
+			createAgent: vi.fn(),
+			async saveAppearance() {},
+		})
+		oldRuntimeMessages.emit({
+			type: 'PAGE_AGENT_PLATFORM_SESSION_INIT',
+			protocolVersion: 2,
+			bridgeSessionId: 'session-a',
+			clientInstanceId: 'client-a',
+		})
+		newRuntimeMessages.emit({
+			type: 'PAGE_AGENT_PLATFORM_SESSION_INIT',
+			protocolVersion: 2,
+			bridgeSessionId: 'session-a',
+			clientInstanceId: 'client-a',
+		})
+		newRuntimeMessages.emit({
+			type: 'PAGE_AGENT_PLATFORM_SESSION_INIT',
+			protocolVersion: 2,
+			bridgeSessionId: 'session-b',
+			clientInstanceId: 'client-b',
+		})
+		const factory = installPlatformBridgeMain(mainWorld, {
+			createOperationId: () => 'status-operation',
+		})
+		const session = factory.bindSession({
+			bridgeSessionId: 'session-b',
+			clientInstanceId: 'client-b',
+		})
+
+		await expect(session.taskStatus('fresh-task')).resolves.toEqual({ state: 'unknown' })
+		expect(oldRuntime).not.toHaveBeenCalled()
+		expect(newRuntime).toHaveBeenCalledWith({
+			type: 'TASK_STATUS',
+			requestId: 'fresh-task',
+		})
+		expect(
+			bus.posted.filter(
+				(item) => item.sender === 'old-content' && item.message.bridgeSessionId === 'session-b'
+			)
+		).toHaveLength(0)
+	})
+
 	it('bounds terminal task status history and evicts the oldest task first', async () => {
 		const target = new TestWindow()
 		const statusRequests: string[] = []
@@ -531,13 +661,14 @@ describe('platform bridge content executor', () => {
 		const initializeAuthorized = initialize as (
 			authorization: typeof input,
 			actions: {
-				installV2(): void
+				installV2(options: { allowUnboundSession: boolean }): void
 				installLegacy(): void
 				injectMainWorld(): Promise<unknown>
 			}
 		) => Promise<boolean>
 		const result = await initializeAuthorized(input, {
-			installV2: () => calls.push('v2'),
+			installV2: ({ allowUnboundSession }: { allowUnboundSession: boolean }) =>
+				calls.push(allowUnboundSession ? 'v2:unbound' : 'v2:bound'),
 			installLegacy: () => calls.push('legacy'),
 			injectMainWorld: async () => {
 				calls.push('main')
@@ -545,7 +676,11 @@ describe('platform bridge content executor', () => {
 		})
 
 		expect(result).toBe(expected)
-		expect(calls).toEqual(expected ? ['v2', 'legacy', 'main'] : [])
+		expect(calls).toEqual(
+			expected
+				? [input.href === 'https://indofun.ai/studio' ? 'v2:bound' : 'v2:unbound', 'legacy', 'main']
+				: []
+		)
 	})
 
 	it.each([undefined, '', 'x'.repeat(129)])(

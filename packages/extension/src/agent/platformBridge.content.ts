@@ -1,5 +1,9 @@
 import { isExtensionContextInvalidatedError } from './contentRuntimeGuards'
-import { type BridgeAuthorizationInput, shouldExposePageBridge } from './pageBridgeAuth'
+import {
+	type BridgeAuthorizationInput,
+	isTrustedIndofunAigcOrigin,
+	shouldExposePageBridge,
+} from './pageBridgeAuth'
 
 const PROTOCOL_VERSION = 2 as const
 const INSTALL_SENTINEL = Symbol.for('page-agent-ext-v2-content-installed')
@@ -13,6 +17,7 @@ interface BridgeRequest {
 	channel: 'PAGE_AGENT_EXT_V2_REQUEST'
 	protocolVersion: 2
 	bridgeSessionId: string
+	clientInstanceId: string
 	requestId: string
 	operationId: string
 	action: BridgeAction
@@ -47,6 +52,11 @@ interface PlatformBridgeContentDeps {
 	sendRuntimeMessage(message: Record<string, unknown>): Promise<any>
 	createAgent(config: Record<string, unknown>): BridgeAgent | Promise<BridgeAgent>
 	saveAppearance(appearance: unknown): Promise<unknown>
+	allowUnboundSession?: boolean
+	runtimeMessages?: {
+		addListener(listener: (message: unknown) => void): void
+		removeListener(listener: (message: unknown) => void): void
+	}
 	heartbeatIntervalMs?: number
 	onResponse?(response: BridgeResponse): void
 }
@@ -66,13 +76,15 @@ interface TaskRecord {
 export async function initializeAuthorizedPlatformBridges(
 	authorization: BridgeAuthorizationInput,
 	actions: {
-		installV2(): void
+		installV2(options: { allowUnboundSession: boolean }): void
 		installLegacy(): void
 		injectMainWorld(): Promise<unknown>
 	}
 ): Promise<boolean> {
 	if (!shouldExposePageBridge(authorization)) return false
-	actions.installV2()
+	actions.installV2({
+		allowUnboundSession: !isTrustedIndofunAigcOrigin(authorization.href),
+	})
 	actions.installLegacy()
 	await actions.injectMainWorld()
 	return true
@@ -86,9 +98,26 @@ export function installPlatformBridgeContent(
 	if (installed) return installed
 
 	const heartbeatIntervalMs = deps.heartbeatIntervalMs ?? 10_000
+	const allowUnboundSession = deps.allowUnboundSession === true
 	const activeTasks = new Map<string, TaskRecord>()
 	const taskStates = new Map<string, 'completed' | 'interrupted'>()
+	let boundSession: { bridgeSessionId: string; clientInstanceId: string } | null = null
 	let disposed = false
+
+	function handleRuntimeMessage(message: unknown) {
+		if (!isPlainObject(message)) return
+		if (message.type !== 'PAGE_AGENT_PLATFORM_SESSION_INIT') return
+		if (message.protocolVersion !== PROTOCOL_VERSION) return
+		if (!validId(message.bridgeSessionId) || !validClientInstanceId(message.clientInstanceId)) {
+			return
+		}
+		boundSession = {
+			bridgeSessionId: message.bridgeSessionId,
+			clientInstanceId: message.clientInstanceId,
+		}
+	}
+
+	deps.runtimeMessages?.addListener(handleRuntimeMessage)
 
 	function rememberTaskState(requestId: string, state: 'completed' | 'interrupted') {
 		taskStates.delete(requestId)
@@ -177,7 +206,7 @@ export function installPlatformBridgeContent(
 
 	async function execute(request: BridgeRequest) {
 		const payload = parseExecutePayload(request.payload)
-		if (!payload) {
+		if (!payload || payload.clientInstanceId !== request.clientInstanceId) {
 			post(request, 'error', { errorCode: 'PAGE_AGENT_PROTOCOL_INCOMPATIBLE' })
 			return
 		}
@@ -362,6 +391,13 @@ export function installPlatformBridgeContent(
 		if (messageEvent.source !== target) return
 		const parsed = parseRequest(messageEvent.data)
 		if (parsed.ok) {
+			if (
+				!allowUnboundSession &&
+				(parsed.request.bridgeSessionId !== boundSession?.bridgeSessionId ||
+					parsed.request.clientInstanceId !== boundSession.clientInstanceId)
+			) {
+				return
+			}
 			void handleRequest(parsed.request).catch((error) => {
 				post(parsed.request, 'error', {
 					errorCode: isExtensionContextInvalidatedError(error)
@@ -382,6 +418,7 @@ export function installPlatformBridgeContent(
 			if (disposed) return
 			disposed = true
 			target.removeEventListener('message', handleMessage)
+			deps.runtimeMessages?.removeListener(handleRuntimeMessage)
 			for (const record of activeTasks.values()) {
 				if (record.heartbeatTimer !== null) clearInterval(record.heartbeatTimer)
 				record.agent?.stop()
@@ -408,12 +445,16 @@ function parseRequest(value: unknown):
 		return { ok: false }
 	}
 	const bridgeSessionId = validId(value.bridgeSessionId) ? value.bridgeSessionId : 'invalid-session'
+	const clientInstanceId = validClientInstanceId(value.clientInstanceId)
+		? value.clientInstanceId
+		: 'invalid-client'
 	const requestId = validId(value.requestId) ? value.requestId : 'invalid-request'
 	const operationId = validId(value.operationId) ? value.operationId : 'invalid-operation'
 	const correlation = { bridgeSessionId, requestId, operationId }
 	if (value.protocolVersion !== PROTOCOL_VERSION) return { ok: false, correlation }
 	if (
 		bridgeSessionId !== value.bridgeSessionId ||
+		clientInstanceId !== value.clientInstanceId ||
 		requestId !== value.requestId ||
 		operationId !== value.operationId ||
 		!isBridgeAction(value.action)
@@ -465,6 +506,10 @@ function stableRuntimeErrorCode(value: unknown): string {
 
 function validId(value: unknown): value is string {
 	return typeof value === 'string' && value.length > 0 && value.length <= MAX_ID_LENGTH
+}
+
+function validClientInstanceId(value: unknown): value is string {
+	return typeof value === 'string' && value.length > 0 && value.length <= 64
 }
 
 function isPlainObject(value: unknown): value is Record<string, any> {

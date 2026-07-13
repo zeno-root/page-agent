@@ -34,7 +34,14 @@ function createExecuteScriptMock() {
 	return vi.fn(async (_injection: unknown) => [] as chrome.scripting.InjectionResult<unknown>[])
 }
 
-function createBackground(executeScript = createExecuteScriptMock()) {
+function createSendMessageMock() {
+	return vi.fn(async (_tabId: number, _message: unknown) => undefined)
+}
+
+function createBackground(
+	executeScript = createExecuteScriptMock(),
+	sendMessage = createSendMessageMock()
+) {
 	let nextSessionId = 0
 	return {
 		background: createPlatformBridgeBackground({
@@ -42,15 +49,19 @@ function createBackground(executeScript = createExecuteScriptMock()) {
 			scripting: {
 				executeScript: executeScript as unknown as typeof chrome.scripting.executeScript,
 			},
+			tabs: {
+				sendMessage: sendMessage as unknown as typeof chrome.tabs.sendMessage,
+			},
 			randomUUID: () => `bridge-session-${++nextSessionId}`,
 		}),
 		executeScript,
+		sendMessage,
 	}
 }
 
 describe('platform bridge background hello', () => {
 	it('returns the extension and bridge capability contract after fixed script injection', async () => {
-		const { background, executeScript } = createBackground()
+		const { background, executeScript, sendMessage } = createBackground()
 
 		await expect(background.handleExternalMessage(hello(), sender())).resolves.toEqual({
 			ok: true,
@@ -75,6 +86,40 @@ describe('platform bridge background hello', () => {
 				},
 			],
 		])
+		expect(sendMessage).toHaveBeenCalledWith(42, {
+			type: 'PAGE_AGENT_PLATFORM_SESSION_INIT',
+			protocolVersion: 2,
+			bridgeSessionId: 'bridge-session-1',
+			clientInstanceId: 'client-1',
+		})
+		expect(executeScript.mock.invocationCallOrder[0]).toBeLessThan(
+			sendMessage.mock.invocationCallOrder[0]
+		)
+		expect(sendMessage.mock.invocationCallOrder[0]).toBeLessThan(
+			executeScript.mock.invocationCallOrder[1]
+		)
+	})
+
+	it('returns a bounded injection failure when isolated session initialization fails', async () => {
+		const executeScript = createExecuteScriptMock()
+		const sendMessage = createSendMessageMock().mockRejectedValue(
+			new Error('Receiving end does not exist after runtime reload')
+		)
+		const { background } = createBackground(executeScript, sendMessage)
+
+		await expect(background.handleExternalMessage(hello(), sender())).resolves.toEqual({
+			ok: false,
+			errorCode: 'PAGE_AGENT_BRIDGE_INJECTION_BLOCKED',
+		})
+		expect(executeScript).toHaveBeenCalledTimes(1)
+		expect(executeScript).toHaveBeenCalledWith({
+			target: { tabId: 42 },
+			files: ['content-scripts/content.js'],
+			world: 'ISOLATED',
+		})
+		expect(JSON.stringify(await background.handleExternalMessage(hello(), sender()))).not.toContain(
+			'Receiving end'
+		)
 	})
 
 	it('returns no capability response and performs no injection for an invalid sender', async () => {

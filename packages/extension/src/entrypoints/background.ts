@@ -62,6 +62,7 @@ export default defineBackground(() => {
 	const platformBridge = createPlatformBridgeBackground({
 		runtimeVersion: __VERSION__,
 		scripting: chrome.scripting,
+		tabs: chrome.tabs,
 		randomUUID: () => crypto.randomUUID(),
 	})
 	const legacyOpenHub = createLegacyOpenHubExternalHandler({
