@@ -21,6 +21,8 @@ const EXPECTED_EXTENSION_VERSION = '1.8.1'
 const EXPECTED_PROTOCOL_VERSION = 2
 const REQUIRED_CAPABILITIES = ['execute', 'stop', 'taskStatus']
 const EXPECTED_ZIP_NAME = 'indofun-aigc-assistant-1.8.1-chrome.zip'
+const ARTIFACT_KIND = 'aigc-platform-bridge-smoke'
+const DEFAULT_REPORT_PATH = 'artifacts/aigc-platform-bridge-smoke.json'
 const CONTENT_HEARTBEAT_WAIT_MS = 12_000
 const execFileAsync = promisify(execFile)
 const REQUIRED_EXTERNAL_MATCHES = Object.freeze(
@@ -145,6 +147,7 @@ export function assertSmokeEvidence(evidence) {
 
 export function buildArtifactReport(evidence, reportPath, run) {
 	return {
+		artifactKind: ARTIFACT_KIND,
 		runId: run.runId,
 		completedAt: run.completedAt,
 		extensionId: evidence.extensionId,
@@ -179,8 +182,14 @@ export async function runSmokeCli(argv, dependencies = {}) {
 	const runSmoke = dependencies.runSmoke || runRealSmoke
 	const writeReport = dependencies.writeReport || writeArtifactReport
 	try {
-		const options = parseSmokeArgs(argv, dependencies.cwd)
-		await rm(options.reportPath, { force: true })
+		const cwd = dependencies.cwd || process.cwd()
+		const preScannedReportPath = preScanReportPath(argv, cwd)
+		if (preScannedReportPath) {
+			await invalidateOwnedReport(preScannedReportPath, cwd)
+		}
+		const options = parseSmokeArgs(argv, cwd)
+		await invalidateOwnedReport(options.reportPath, cwd)
+		await assertReportTargetAvailable(options.reportPath)
 		const runId = (dependencies.randomUUID || crypto.randomUUID)()
 		const evidence = await runSmoke(options)
 		assertSmokeEvidence(evidence)
@@ -194,6 +203,73 @@ export async function runSmokeCli(argv, dependencies = {}) {
 		dependencies.error?.(message)
 		return { exitCode: 1, error: message }
 	}
+}
+
+function preScanReportPath(argv, cwd) {
+	let reportPath
+	for (let index = 0; index < argv.length; index += 1) {
+		const argument = argv[index]
+		if (argument === '--report-path') {
+			const value = argv[index + 1]
+			if (!value || value.startsWith('--')) return null
+			reportPath = value
+			index += 1
+			continue
+		}
+		if (argument.startsWith('--report-path=')) {
+			const value = argument.slice('--report-path='.length)
+			if (!value) return null
+			reportPath = value
+		}
+	}
+	return reportPath ? path.resolve(cwd, reportPath) : null
+}
+
+async function invalidateOwnedReport(reportPath, cwd) {
+	const state = await inspectReportTarget(reportPath, cwd)
+	if (state === 'canonical' || state === 'owned') {
+		await rm(reportPath, { force: true })
+	}
+}
+
+async function assertReportTargetAvailable(reportPath) {
+	try {
+		await readFile(reportPath)
+	} catch (error) {
+		if (error?.code === 'ENOENT') return
+		throw error
+	}
+	throw new Error('Refusing to overwrite a non-smoke report target')
+}
+
+async function inspectReportTarget(reportPath, cwd) {
+	const canonicalPath = path.resolve(cwd, DEFAULT_REPORT_PATH)
+	if (reportPath === canonicalPath) {
+		try {
+			await readFile(reportPath)
+			return 'canonical'
+		} catch (error) {
+			if (error?.code === 'ENOENT') return 'missing'
+			throw error
+		}
+	}
+
+	let value
+	try {
+		value = JSON.parse(await readFile(reportPath, 'utf8'))
+	} catch (error) {
+		if (error?.code === 'ENOENT') return 'missing'
+		return 'foreign'
+	}
+	if (
+		value?.artifactKind === ARTIFACT_KIND &&
+		typeof value.runId === 'string' &&
+		typeof value.completedAt === 'string' &&
+		path.resolve(value.artifactReportPath || '') === reportPath
+	) {
+		return 'owned'
+	}
+	return 'foreign'
 }
 
 async function runRealSmoke(options) {

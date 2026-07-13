@@ -268,6 +268,7 @@ test('builds an allowlisted artifact report without tokens, prompts, tasks, or p
 		assert.equal(report.executeApiCallCount, 1)
 		assert.equal(report.zipSha256, 'a'.repeat(64))
 		assert.equal(report.loadedContentSha256, 'b'.repeat(64))
+		assert.equal(report.artifactKind, 'aigc-platform-bridge-smoke')
 		assert.equal(report.runId, 'run-123')
 		assert.equal(report.completedAt, '2026-07-13T15:00:00.000Z')
 		assert.doesNotMatch(serialized, /apiKey|authorization|token|prompt|pageContent|safe read-only/i)
@@ -277,21 +278,87 @@ test('builds an allowlisted artifact report without tokens, prompts, tasks, or p
 	}
 })
 
-test('removes a stale PASS report before a failing run', async () => {
+test('removes a stale canonical PASS report before base URL validation fails', async () => {
 	const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'bridge-stale-report-test-'))
 	try {
-		const reportPath = path.join(temporaryDirectory, 'report.json')
+		const reportPath = path.join(temporaryDirectory, 'artifacts/aigc-platform-bridge-smoke.json')
+		await mkdir(path.dirname(reportPath), { recursive: true })
 		await writeFile(reportPath, '{"status":"PASS"}\n')
 		const args = validArgs.map((arg) =>
-			arg.startsWith('--report-path=') ? `--report-path=${reportPath}` : arg
+			arg.startsWith('--base-url=') ? '--base-url=https://evil.example' : arg
 		)
 		const result = await runSmokeCli(args, {
-			runSmoke: async () => {
-				throw new Error('expected smoke failure')
-			},
+			cwd: temporaryDirectory,
+			runSmoke: async () => assert.fail('parse failure must not launch smoke'),
 		})
 		assert.equal(result.exitCode, 1)
 		await assert.rejects(readFile(reportPath, 'utf8'), /ENOENT/)
+	} finally {
+		await rm(temporaryDirectory, { recursive: true, force: true })
+	}
+})
+
+test('removes an owned custom stale PASS report before unknown-argument validation fails', async () => {
+	const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'bridge-owned-report-test-'))
+	try {
+		const reportPath = path.join(temporaryDirectory, 'custom-report.json')
+		await writeFile(
+			reportPath,
+			JSON.stringify({
+				artifactKind: 'aigc-platform-bridge-smoke',
+				runId: 'stale-run',
+				completedAt: '2026-07-13T15:00:00.000Z',
+				artifactReportPath: reportPath,
+			})
+		)
+		const args = [
+			...validArgs.map((arg) =>
+				arg.startsWith('--report-path=') ? `--report-path=${reportPath}` : arg
+			),
+			'--unknown=true',
+		]
+		const result = await runSmokeCli(args, {
+			runSmoke: async () => assert.fail('parse failure must not launch smoke'),
+		})
+		assert.equal(result.exitCode, 1)
+		await assert.rejects(readFile(reportPath, 'utf8'), /ENOENT/)
+	} finally {
+		await rm(temporaryDirectory, { recursive: true, force: true })
+	}
+})
+
+test('removes a stale canonical PASS report before missing extension-path validation fails', async () => {
+	const temporaryDirectory = await mkdtemp(
+		path.join(os.tmpdir(), 'bridge-missing-arg-report-test-')
+	)
+	try {
+		const reportPath = path.join(temporaryDirectory, 'artifacts/aigc-platform-bridge-smoke.json')
+		await mkdir(path.dirname(reportPath), { recursive: true })
+		await writeFile(reportPath, '{"status":"PASS"}\n')
+		const args = validArgs.filter((arg) => !arg.startsWith('--extension-path='))
+		const result = await runSmokeCli(args, {
+			cwd: temporaryDirectory,
+			runSmoke: async () => assert.fail('parse failure must not launch smoke'),
+		})
+		assert.equal(result.exitCode, 1)
+		await assert.rejects(readFile(reportPath, 'utf8'), /ENOENT/)
+	} finally {
+		await rm(temporaryDirectory, { recursive: true, force: true })
+	}
+})
+
+test('never deletes a non-smoke file selected through a malicious duplicate report path', async () => {
+	const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'bridge-report-safety-test-'))
+	try {
+		const nonTargetPath = path.join(temporaryDirectory, 'important.json')
+		await writeFile(nonTargetPath, '{"important":true}\n')
+		const args = [...validArgs, `--report-path=${nonTargetPath}`, '--base-url=https://evil.example']
+		const result = await runSmokeCli(args, {
+			cwd: temporaryDirectory,
+			runSmoke: async () => assert.fail('parse failure must not launch smoke'),
+		})
+		assert.equal(result.exitCode, 1)
+		assert.equal(await readFile(nonTargetPath, 'utf8'), '{"important":true}\n')
 	} finally {
 		await rm(temporaryDirectory, { recursive: true, force: true })
 	}
