@@ -5,7 +5,7 @@ import http from 'node:http'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(__dirname, '..')
@@ -14,20 +14,21 @@ const extensionPath =
 	process.env.PAGE_AGENT_EXTENSION_PATH ||
 	path.resolve(repoRoot, 'packages/extension/.output/chrome-mv3')
 
-const require = createRequire(process.env.PLAYWRIGHT_REQUIRE_BASE || import.meta.url)
-let chromium
-try {
-	;({ chromium } = require('playwright'))
-} catch (error) {
-	console.error(
-		[
-			'Cannot resolve the "playwright" package.',
-			'Install it in a temp prefix and pass PLAYWRIGHT_REQUIRE_BASE, for example:',
-			'  npm install --prefix /private/tmp/page-agent-pw playwright@1.61.1',
-			'  PLAYWRIGHT_REQUIRE_BASE=/private/tmp/page-agent-pw/package.json npm run smoke:ext',
-		].join('\n')
-	)
-	throw error
+export function resolvePlaywrightChromium() {
+	const require = createRequire(process.env.PLAYWRIGHT_REQUIRE_BASE || import.meta.url)
+	try {
+		return require('playwright').chromium
+	} catch (error) {
+		console.error(
+			[
+				'Cannot resolve the "playwright" package.',
+				'Install it in a temp prefix and pass PLAYWRIGHT_REQUIRE_BASE, for example:',
+				'  npm install --prefix /private/tmp/page-agent-pw playwright@1.61.1',
+				'  PLAYWRIGHT_REQUIRE_BASE=/private/tmp/page-agent-pw/package.json npm run smoke:ext',
+			].join('\n')
+		)
+		throw error
+	}
 }
 
 const html = `<!doctype html>
@@ -70,19 +71,19 @@ function listen(server) {
 	})
 }
 
-async function waitForExtensionWorker(context) {
+export async function waitForExtensionWorker(context, timeout = 10_000) {
 	let [worker] = context.serviceWorkers()
-	if (!worker) worker = await context.waitForEvent('serviceworker', { timeout: 10_000 })
+	if (!worker) worker = await context.waitForEvent('serviceworker', { timeout })
 	return worker
 }
 
-function extensionIdFromWorker(worker) {
+export function extensionIdFromWorker(worker) {
 	const match = worker.url().match(/^chrome-extension:\/\/([^/]+)\//)
 	if (!match) throw new Error(`Cannot parse extension id from ${worker.url()}`)
 	return match[1]
 }
 
-function extensionIdFromManifest(extensionPath) {
+export function extensionIdFromManifest(extensionPath) {
 	const manifest = JSON.parse(readFileSync(path.join(extensionPath, 'manifest.json'), 'utf8'))
 	if (!manifest.key) throw new Error('Extension manifest does not contain a deterministic key')
 	const hash = crypto.createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest()
@@ -99,19 +100,19 @@ function findIndex(content, label) {
 	return Number(match[1])
 }
 
-async function openExtensionControlPage(context, extensionId) {
-	const extensionPage = await context.newPage()
+export async function openExtensionControlPage(context, extensionId) {
 	const errors = []
 	for (const pageName of ['sidepanel.html', 'hub.html']) {
+		const extensionPage = await context.newPage()
 		const url = `chrome-extension://${extensionId}/${pageName}`
 		try {
 			await extensionPage.goto(url)
 			return extensionPage
 		} catch (error) {
 			errors.push(`${pageName}: ${error instanceof Error ? error.message : String(error)}`)
+			await extensionPage.close().catch(() => {})
 		}
 	}
-	await extensionPage.close().catch(() => {})
 	throw new Error(`Cannot open extension control page. ${errors.join(' | ')}`)
 }
 
@@ -129,6 +130,7 @@ async function sendPageControl(extensionRuntime, targetTabId, action, payload) {
 }
 
 async function main() {
+	const chromium = resolvePlaywrightChromium()
 	const port = await listen(server)
 	const userDataDir = await mkdtemp(path.join(os.tmpdir(), 'page-agent-ext-smoke-'))
 	let context
@@ -292,7 +294,10 @@ async function main() {
 	}
 }
 
-main().catch((error) => {
-	console.error(error)
-	process.exit(1)
-})
+const invokedPath = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1])).href : ''
+if (import.meta.url === invokedPath) {
+	main().catch((error) => {
+		console.error(error)
+		process.exitCode = 1
+	})
+}

@@ -1,6 +1,84 @@
 # Indofun AIGC Assistant Extension API
 
-Integrate the Indofun AIGC Assistant extension into approved web apps and trigger multi-page browser tasks from page JavaScript.
+Integrate the Indofun AIGC Assistant extension into approved AIGC web apps and trigger multi-page browser tasks from page JavaScript. Protocol v2 is the supported platform contract in extension `1.8.1`.
+
+## Trusted platform origins
+
+External handshake and bridge injection are accepted only from these exact origins:
+
+- `http://localhost:4800`
+- `http://127.0.0.1:4800`
+- `https://dev.indofun.ai`
+- `https://beta.indofun.ai`
+- `https://indofun.ai`
+- `https://www.indofun.ai`
+
+Subdomains, alternate ports, other schemes, iframes, and lookalike domains are not trusted. Chrome validates the top-level sender URL and tab origin; authority claimed inside the message body is ignored.
+
+## Protocol v2 handshake and session
+
+The platform page must initiate the handshake through Chrome external messaging. This is intentionally different from opening an extension page: it exercises the `externally_connectable` trust boundary.
+
+```typescript
+const clientInstanceId = crypto.randomUUID()
+
+const hello = await new Promise<{
+    ok: true
+    extensionVersion: '1.8.1'
+    protocolVersion: 2
+    bridgeSessionId: string
+    capabilities: readonly ['execute', 'stop', 'taskStatus', 'appearance']
+}>((resolve, reject) => {
+    chrome.runtime.sendMessage(
+        PAGE_AGENT_EXTENSION_ID,
+        {
+            type: 'PAGE_AGENT_PLATFORM_HELLO',
+            protocolVersion: 2,
+            clientInstanceId,
+        },
+        (response) => {
+            if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message))
+            else resolve(response)
+        }
+    )
+})
+
+if (!hello?.ok || hello.protocolVersion !== 2) throw new Error('Page Agent v2 unavailable')
+
+const bridge = window.PAGE_AGENT_EXT_V2
+if (!bridge || bridge.protocolVersion !== 2) throw new Error('Page Agent v2 injection failed')
+
+const session = bridge.bindSession({
+    bridgeSessionId: hello.bridgeSessionId,
+    clientInstanceId,
+})
+await session.ping()
+```
+
+The page owns `clientInstanceId` for its lifetime. The extension owns `bridgeSessionId`; bind only the ID returned by the latest successful hello. After an extension reload or heartbeat/context error, dispose the old session, send a new hello from the same still-loaded platform page, bind the new session, and confirm it with `ping()`.
+
+### Execute, status, stop, and no replay
+
+```typescript
+const requestId = crypto.randomUUID()
+const result = await session.execute({
+    requestId,
+    clientInstanceId,
+    task: 'Read the current page and summarize the visible status.',
+    config: {
+        baseURL: 'http://localhost:4800/api/page-agent/llm-proxy',
+        model: 'server-configured',
+        onStatusChange: (status) => console.log(status),
+    },
+})
+
+const status = await session.taskStatus(requestId)
+await session.stop(requestId)
+```
+
+Each logical task gets one stable `requestId`. Receiving ACK means the extension accepted that execution. Never call `execute` again automatically after ACK, timeout, extension reload, navigation, or an ambiguous connection failure. Recover the session and call `taskStatus(requestId)` instead. A recovered status can be `running`, `completed`, `interrupted`, or `unknown`; `interrupted` and `unknown` require an explicit user decision before starting a new request with a new `requestId`.
+
+Only one task lease can be active across side panel, Hub, legacy page API, and protocol v2. `PAGE_AGENT_BUSY`, `PAGE_AGENT_TASK_INTERRUPTED`, `PAGE_AGENT_EXTENSION_CONTEXT_INVALIDATED`, and `PAGE_AGENT_BRIDGE_HEARTBEAT_TIMEOUT` are stable recovery signals, not permission to replay.
 
 ## Installation
 
@@ -16,9 +94,9 @@ Primary channel:
 npm install @page-agent/core --save-dev
 ```
 
-### 3. Authorization (Token)
+### 3. Legacy authorization token
 
-The token allows your page JS to call the extension API (`window.PAGE_AGENT_EXT`) and execute multi-page tasks.
+The token allows old page JS to call the legacy API (`window.PAGE_AGENT_EXT`). Protocol v2 uses the external handshake and session contract above instead.
 
 Why token-based access is required:
 
@@ -35,7 +113,11 @@ Setup:
 localStorage.setItem('PageAgentExtUserAuthToken', 'your-token')
 ```
 
-## Quick Start
+## Legacy v1 compatibility (one release)
+
+`window.PAGE_AGENT_EXT`, `window.PAGE_AGENT_EXT_VERSION`, and `OPEN_HUB` remain available for the `1.8.1` transition release only. New platform code must use protocol v2. Compatibility does not weaken origin checks, task lease enforcement, or the v2 no-replay rule.
+
+### Legacy quick start
 
 ```typescript
 import type { AgentActivity, AgentStatus, ExecutionResult, HistoricalEvent } from '@page-agent/core'
@@ -63,7 +145,7 @@ if (await waitForExtension()) {
 }
 ```
 
-## Global API
+## Legacy global API
 
 After token match, the extension injects APIs into `window`.
 
