@@ -2,7 +2,7 @@ import { isContentScriptAllowed } from './RemotePageController'
 
 const PREFIX = '[TabsController]'
 
-const debug = console.debug.bind(console, `\x1b[90m${PREFIX}\x1b[0m`)
+const debug = (...args: unknown[]) => console.debug(`\x1b[90m${PREFIX}\x1b[0m`, ...args)
 
 function sendMessage(message: {
 	type: 'TAB_CONTROL'
@@ -37,7 +37,12 @@ export class TabsController {
 
 	async init(task: string, options: TabsInitOptions = {}) {
 		const { includeInitialTab = true, experimentalIncludeAllTabs = false } = options
-		debug('init', task, options)
+		debug('init', {
+			hasTask: task.length > 0,
+			taskLength: task.length,
+			includeInitialTab,
+			experimentalIncludeAllTabs,
+		})
 
 		if (this.disposed) {
 			throw new Error('TabsController already disposed')

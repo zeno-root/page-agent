@@ -103,6 +103,27 @@ describe('TabsController', () => {
 		expect(set).toHaveBeenLastCalledWith({ currentTabId: 8 })
 	})
 
+	it('logs only bounded task metadata when initializing tab tracking', async () => {
+		installChromeMock()
+		const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {})
+		const controller = new TabsController()
+		const secretTask = 'QA-SENSITIVE-PROMPT-8f0d6b'
+
+		await controller.init(secretTask, { experimentalIncludeAllTabs: true })
+
+		expect(debugSpy).toHaveBeenCalledWith(
+			expect.stringContaining('[TabsController]'),
+			'init',
+			{
+				hasTask: true,
+				taskLength: secretTask.length,
+				includeInitialTab: true,
+				experimentalIncludeAllTabs: true,
+			}
+		)
+		expect(JSON.stringify(debugSpy.mock.calls)).not.toContain(secretTask)
+	})
+
 	it('backs off reconnects and refreshes tracked tabs after tab event port disconnect', async () => {
 		vi.useFakeTimers()
 		const { ports, set, setWindowTabs } = installChromeMock()
