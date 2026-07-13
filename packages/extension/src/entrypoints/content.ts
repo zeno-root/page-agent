@@ -1,3 +1,4 @@
+import { MultiPageAgent } from '@/agent/MultiPageAgent'
 import { initPageController } from '@/agent/RemotePageController.content'
 import { savePlatformAppearanceSnapshot } from '@/agent/appearance'
 import {
@@ -5,10 +6,12 @@ import {
 	shouldStopContentPolling,
 } from '@/agent/contentRuntimeGuards'
 import { isTrustedIndofunAigcOrigin, shouldExposePageBridge } from '@/agent/pageBridgeAuth'
+import { installPlatformBridgeContent } from '@/agent/platformBridge.content'
 
 // import { DEMO_CONFIG } from '@/agent/constants'
 
 const DEBUG_PREFIX = '[Content]'
+const LEGACY_CONTENT_SENTINEL = Symbol.for('page-agent-ext-legacy-content-installed')
 
 export default defineContentScript({
 	matches: ['<all_urls>'],
@@ -18,9 +21,26 @@ export default defineContentScript({
 		console.debug(`${DEBUG_PREFIX} Loaded on ${window.location.href}`)
 		initPageController()
 		initializePlatformAppearanceObserver()
+		initializeV2PlatformBridge()
 		void initializePageBridge()
 	},
 })
+
+function initializeV2PlatformBridge() {
+	if (!isTrustedIndofunAigcOrigin(window.location.href)) return
+	installPlatformBridgeContent(window, {
+		sendRuntimeMessage: (message) => chrome.runtime.sendMessage(message),
+		createAgent(config) {
+			const { systemInstruction, ...agentConfig } = config
+			return new MultiPageAgent({
+				...agentConfig,
+				instructions:
+					typeof systemInstruction === 'string' ? { system: systemInstruction } : undefined,
+			} as ConstructorParameters<typeof MultiPageAgent>[0])
+		},
+		saveAppearance: savePlatformAppearanceSnapshot,
+	})
+}
 
 function initializePlatformAppearanceObserver() {
 	if (!isTrustedIndofunAigcOrigin(window.location.href)) return
@@ -82,7 +102,7 @@ async function initializePageBridge() {
 		console.log('[PageAgentExt]: Page bridge authorized. Exposing agent to page.')
 
 		// add isolated world script
-		await exposeAgentToPage()
+		exposeLegacyAgentToPage()
 
 		// add main-world script
 		await injectScript('/main-world.js')
@@ -100,8 +120,14 @@ function getChromeStorageLocal(): chrome.storage.StorageArea | null {
 	return storageLocal
 }
 
-async function exposeAgentToPage() {
-	const { MultiPageAgent } = await import('@/agent/MultiPageAgent')
+function exposeLegacyAgentToPage() {
+	const sentinelTarget = window as typeof window & { [LEGACY_CONTENT_SENTINEL]?: true }
+	if (sentinelTarget[LEGACY_CONTENT_SENTINEL]) return
+	Object.defineProperty(sentinelTarget, LEGACY_CONTENT_SENTINEL, {
+		value: true,
+		configurable: false,
+		writable: false,
+	})
 	console.log('[PageAgentExt]: MultiPageAgent loaded')
 	const targetOrigin = pageMessageTargetOrigin()
 

@@ -1,5 +1,7 @@
 import type { AgentActivity, AgentStatus, ExecutionResult, HistoricalEvent } from '@page-agent/core'
 
+import { installPlatformBridgeMain } from '@/agent/platformBridge.main'
+
 export type Execute = (task: string, config: ExecuteConfig) => Promise<ExecutionResult>
 
 export interface PlatformAppearanceConfig {
@@ -36,6 +38,11 @@ export interface ExecuteConfig {
 }
 
 export default defineUnlistedScript(() => {
+	installPlatformBridgeMain(window)
+	installLegacyPageBridge()
+})
+
+function installLegacyPageBridge() {
 	let _lastId = 0
 	const targetOrigin = pageMessageTargetOrigin()
 	function getId() {
@@ -153,7 +160,7 @@ export default defineUnlistedScript(() => {
 		stop,
 		setAppearance,
 	}
-})
+}
 
 function pageMessageTargetOrigin(): string {
 	const origin = window.location.origin
