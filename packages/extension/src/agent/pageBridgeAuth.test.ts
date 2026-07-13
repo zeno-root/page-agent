@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
-import { isTrustedIndofunAigcOrigin, shouldExposePageBridge } from './pageBridgeAuth'
+import {
+	TRUSTED_AIGC_ORIGINS,
+	isTrustedIndofunAigcOrigin,
+	shouldExposePageBridge,
+} from './pageBridgeAuth'
 
-const TRUSTED_AIGC_ORIGINS = [
+const EXPECTED_TRUSTED_AIGC_ORIGINS = [
 	'http://localhost:4800',
 	'http://127.0.0.1:4800',
 	'https://dev.indofun.ai',
@@ -12,7 +16,12 @@ const TRUSTED_AIGC_ORIGINS = [
 ] as const
 
 describe('content script page bridge authorization', () => {
-	it.each(TRUSTED_AIGC_ORIGINS)(
+	it('exports the exact frozen trusted AIGC origin contract', () => {
+		expect(TRUSTED_AIGC_ORIGINS).toEqual(EXPECTED_TRUSTED_AIGC_ORIGINS)
+		expect(Object.isFrozen(TRUSTED_AIGC_ORIGINS)).toBe(true)
+	})
+
+	it.each(EXPECTED_TRUSTED_AIGC_ORIGINS)(
 		'allows trusted AIGC origin %s without manual token pairing',
 		(origin) => {
 			expect(isTrustedIndofunAigcOrigin(`${origin}/studio?task=1#result`)).toBe(true)
