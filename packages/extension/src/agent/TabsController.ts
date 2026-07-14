@@ -1,6 +1,8 @@
 import { isContentScriptAllowed } from './RemotePageController'
 
 const PREFIX = '[TabsController]'
+const TAB_EVENT_PORT_MAX_RETRIES = 7
+const TAB_EVENT_FALLBACK_REFRESH_MS = 1_500
 
 const debug = (...args: unknown[]) => console.debug(`\x1b[90m${PREFIX}\x1b[0m`, ...args)
 
@@ -8,9 +10,10 @@ function sendMessage(message: {
 	type: 'TAB_CONTROL'
 	action: TabAction
 	payload?: any
-}): Promise<any> {
+}, options: { logErrors?: boolean } = {}): Promise<any> {
 	return chrome.runtime.sendMessage(message).catch((error) => {
-		console.error(PREFIX, message.action, error)
+		const log = options.logErrors === false ? console.debug : console.error
+		log(PREFIX, message.action, error)
 		return null
 	})
 }
@@ -27,6 +30,7 @@ export class TabsController {
 	private port?: chrome.runtime.Port
 	private portRetries = 0
 	private reconnectTimer: ReturnType<typeof globalThis.setTimeout> | null = null
+	private fallbackRefreshTimer: ReturnType<typeof globalThis.setInterval> | null = null
 
 	private windowId: number | null = null
 	private tabs: TabMeta[] = []
@@ -53,6 +57,7 @@ export class TabsController {
 		this.port = undefined
 		this.portRetries = 0
 		this.clearReconnectTimer()
+		this.clearFallbackRefreshTimer()
 
 		this.windowId = null
 		this.tabs = []
@@ -443,6 +448,7 @@ export class TabsController {
 		port.onMessage.addListener((message: any) => {
 			if (this.disposed) return
 			this.portRetries = 0
+			this.clearFallbackRefreshTimer()
 
 			if (message.action === 'created') {
 				const tab = message.payload.tab as chrome.tabs.Tab
@@ -479,8 +485,9 @@ export class TabsController {
 		port.onDisconnect.addListener(() => {
 			if (this.port === port) this.port = undefined
 			if (this.disposed) return
-			if (this.portRetries >= 7) {
-				console.warn(PREFIX, 'tab events port failed after 7 retries, giving up')
+			if (this.portRetries >= TAB_EVENT_PORT_MAX_RETRIES) {
+				debug('tab events port disconnected after 7 retries, falling back to polling refreshes')
+				this.startFallbackRefreshTimer()
 				return
 			}
 			const delayMs = Math.min(2_000, 100 * 2 ** this.portRetries)
@@ -499,6 +506,7 @@ export class TabsController {
 		debug('dispose')
 		this.disposed = true
 		this.clearReconnectTimer()
+		this.clearFallbackRefreshTimer()
 		this.port?.disconnect()
 		this.port = undefined
 	}
@@ -510,7 +518,23 @@ export class TabsController {
 		}
 	}
 
-	private async refreshTrackedTabs() {
+	private startFallbackRefreshTimer() {
+		if (this.fallbackRefreshTimer !== null) return
+
+		void this.refreshTrackedTabs({ logFailures: false })
+		this.fallbackRefreshTimer = globalThis.setInterval(() => {
+			void this.refreshTrackedTabs({ logFailures: false })
+		}, TAB_EVENT_FALLBACK_REFRESH_MS)
+	}
+
+	private clearFallbackRefreshTimer() {
+		if (this.fallbackRefreshTimer !== null) {
+			globalThis.clearInterval(this.fallbackRefreshTimer)
+			this.fallbackRefreshTimer = null
+		}
+	}
+
+	private async refreshTrackedTabs(options: { logFailures?: boolean } = {}) {
 		if (!this.windowId || this.tabs.length === 0) return
 
 		try {
@@ -518,7 +542,7 @@ export class TabsController {
 				type: 'TAB_CONTROL',
 				action: 'get_window_tabs',
 				payload: { windowId: this.windowId },
-			})
+			}, { logErrors: options.logFailures !== false })
 			if (!Array.isArray(result?.tabs)) return
 
 			const latestTabs = new Map<number, chrome.tabs.Tab>()
@@ -542,7 +566,8 @@ export class TabsController {
 				await this.updateCurrentTabId(this.tabs.at(-1)?.id ?? null)
 			}
 		} catch (error) {
-			console.warn(PREFIX, 'failed to refresh tracked tabs after reconnect', error)
+			const log = options.logFailures === false ? console.debug : console.warn
+			log(PREFIX, 'failed to refresh tracked tabs after reconnect', error)
 		}
 	}
 

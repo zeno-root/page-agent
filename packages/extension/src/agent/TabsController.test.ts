@@ -167,10 +167,12 @@ describe('TabsController', () => {
 		expect(set).toHaveBeenLastCalledWith({ currentTabId: 7 })
 	})
 
-	it('does not write extension errors when tab event port retries are exhausted', async () => {
+	it('does not write extension errors or warnings when tab event port retries are exhausted', async () => {
 		vi.useFakeTimers()
 		const { ports } = installChromeMock()
 		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+		const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+		const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {})
 		const controller = new TabsController()
 
 		await controller.init('inspect target tab', { experimentalIncludeAllTabs: true })
@@ -180,9 +182,11 @@ describe('TabsController', () => {
 			await vi.advanceTimersByTimeAsync(2_000)
 		}
 
-		expect(errorSpy).not.toHaveBeenCalledWith(
-			'[TabsController]',
-			'tab events port failed after 7 retries, giving up'
+		expect(errorSpy).not.toHaveBeenCalled()
+		expect(warnSpy).not.toHaveBeenCalled()
+		expect(debugSpy).toHaveBeenCalledWith(
+			expect.stringContaining('[TabsController]'),
+			'tab events port disconnected after 7 retries, falling back to polling refreshes'
 		)
 	})
 })
