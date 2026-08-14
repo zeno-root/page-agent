@@ -17,6 +17,21 @@ export function isTrustedIndofunAigcOrigin(href: string): boolean {
 	}
 }
 
+export async function authorizePageBridgeOrigin({
+	href,
+	readExtensionToken,
+	readPageToken,
+}: {
+	href: string
+	readExtensionToken: () => Promise<string | null | undefined>
+	readPageToken: () => string | null | undefined
+}): Promise<boolean> {
+	if (!isTrustedIndofunAigcOrigin(href)) return false
+	const extensionToken = await readExtensionToken()
+	const pageToken = readPageToken()
+	return shouldExposePageBridge({ href, extensionToken, pageToken })
+}
+
 export function shouldExposePageBridge({
 	href,
 	extensionToken,

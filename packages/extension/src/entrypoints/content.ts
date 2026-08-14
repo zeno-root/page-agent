@@ -4,7 +4,7 @@ import {
 	getContentRuntimeErrorMessage,
 	shouldStopContentPolling,
 } from '@/agent/contentRuntimeGuards'
-import { isTrustedIndofunAigcOrigin, shouldExposePageBridge } from '@/agent/pageBridgeAuth'
+import { authorizePageBridgeOrigin, isTrustedIndofunAigcOrigin } from '@/agent/pageBridgeAuth'
 import { observeDiscordDocument } from '@/agent/discord/DiscordDomAdapter'
 
 // import { DEMO_CONFIG } from '@/agent/constants'
@@ -70,23 +70,19 @@ function initializePlatformAppearanceObserver() {
 
 async function initializePageBridge() {
 	try {
-		// if auth token matches, expose agent to page
-		const storageLocal = getChromeStorageLocal()
-		if (!storageLocal) return
-		const result = await storageLocal.get('PageAgentExtUserAuthToken')
-
-		const extToken =
-			typeof result.PageAgentExtUserAuthToken === 'string' ? result.PageAgentExtUserAuthToken : null
-		const pageToken = localStorage.getItem('PageAgentExtUserAuthToken')
-		if (
-			!shouldExposePageBridge({
-				href: window.location.href,
-				extensionToken: extToken,
-				pageToken,
-			})
-		) {
-			return
-		}
+		const authorized = await authorizePageBridgeOrigin({
+			href: window.location.href,
+			readExtensionToken: async () => {
+				const storageLocal = getChromeStorageLocal()
+				if (!storageLocal) throw new Error('Extension storage is unavailable')
+				const result = await storageLocal.get('PageAgentExtUserAuthToken')
+				return typeof result.PageAgentExtUserAuthToken === 'string'
+					? result.PageAgentExtUserAuthToken
+					: null
+			},
+			readPageToken: () => localStorage.getItem('PageAgentExtUserAuthToken'),
+		})
+		if (!authorized) return
 
 		console.log('[PageAgentExt]: Page bridge authorized. Exposing agent to page.')
 

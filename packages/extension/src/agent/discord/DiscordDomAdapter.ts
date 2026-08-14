@@ -82,6 +82,9 @@ export function observeDiscordDocument(
 	const avatarUrl = identityPanel
 		? safeAvatarUrl(findVisible(identityPanel, DISCORD_SELECTORS.avatar))
 		: null
+	if (pageType !== 'login' && !username && !displayName && !avatarUrl) {
+		return unknownObservation(safeDiscordOrigin(location))
+	}
 	const guildName =
 		pageType === 'channel' && pageHeader
 			? textFrom(pageHeader, DISCORD_SELECTORS.guildName)
@@ -147,8 +150,19 @@ function isVisible(element: Element): boolean {
 function textFrom(root: ParentNode, selectors: SelectorGroup): string | null {
 	const element = findVisible(root, selectors)
 	if (!element) return null
-	const value = element.textContent?.replace(/\s+/g, ' ').trim() ?? ''
+	const value = visibleText(element).replace(/\s+/g, ' ').trim()
 	return value ? value.slice(0, 128) : null
+}
+
+function visibleText(root: Element): string {
+	const view = root.ownerDocument.defaultView
+	if (!view) return ''
+	const walker = root.ownerDocument.createTreeWalker(root, view.NodeFilter.SHOW_TEXT)
+	const parts: string[] = []
+	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+		if (node.parentElement && isVisible(node.parentElement)) parts.push(node.nodeValue ?? '')
+	}
+	return parts.join('')
 }
 
 function safeAvatarUrl(element: Element | null): string | null {

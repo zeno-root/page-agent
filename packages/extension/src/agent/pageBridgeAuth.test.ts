@@ -1,8 +1,97 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 
-import { shouldExposePageBridge } from './pageBridgeAuth'
+import { authorizePageBridgeOrigin, shouldExposePageBridge } from './pageBridgeAuth'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 describe('content script page bridge authorization', () => {
+	it.each([
+		'https://discord.com/channels/1/2',
+		'https://example.com/',
+	])('rejects %s before either token storage reader runs', async (href) => {
+		let extensionReads = 0
+		let pageReads = 0
+
+		await expect(
+			authorizePageBridgeOrigin({
+				href,
+				readExtensionToken: async () => {
+					extensionReads += 1
+					throw new Error('extension storage must not be read')
+				},
+				readPageToken: () => {
+					pageReads += 1
+					throw new Error('page storage must not be read')
+				},
+			})
+		).resolves.toBe(false)
+		expect(extensionReads).toBe(0)
+		expect(pageReads).toBe(0)
+	})
+
+	it('keeps trusted AIGC page token authorization functional', async () => {
+		let extensionReads = 0
+		let pageReads = 0
+
+		await expect(
+			authorizePageBridgeOrigin({
+				href: 'https://indofun.ai/page-agent',
+				readExtensionToken: async () => {
+					extensionReads += 1
+					return 'trusted-token'
+				},
+				readPageToken: () => {
+					pageReads += 1
+					return 'trusted-token'
+				},
+			})
+		).resolves.toBe(true)
+		expect(extensionReads).toBe(1)
+		expect(pageReads).toBe(1)
+	})
+
+	it('keeps both real entrypoint token reads inside the origin-gated helper callbacks', () => {
+		const contentPath = path.resolve(__dirname, '../entrypoints/content.ts')
+		const source = fs.readFileSync(contentPath, 'utf8')
+		const sourceFile = ts.createSourceFile(
+			contentPath,
+			source,
+			ts.ScriptTarget.Latest,
+			true,
+			ts.ScriptKind.TS
+		)
+		let gateCall: ts.CallExpression | null = null
+		const tokenReads: ts.CallExpression[] = []
+		function visit(node: ts.Node) {
+			if (ts.isCallExpression(node)) {
+				if (node.expression.getText(sourceFile) === 'authorizePageBridgeOrigin') gateCall = node
+				if (
+					/storageLocal\.get|localStorage\.getItem/.test(node.expression.getText(sourceFile)) &&
+					node.arguments[0]?.getText(sourceFile).includes('PageAgentExtUserAuthToken')
+				) {
+					tokenReads.push(node)
+				}
+			}
+			ts.forEachChild(node, visit)
+		}
+		visit(sourceFile)
+
+		const resolvedGateCall = gateCall as ts.CallExpression | null
+		expect(resolvedGateCall).not.toBeNull()
+		if (!resolvedGateCall) throw new Error('authorizePageBridgeOrigin call not found')
+		const gateObject = resolvedGateCall.arguments[0]
+		expect(gateObject && ts.isObjectLiteralExpression(gateObject)).toBe(true)
+		expect(tokenReads).toHaveLength(2)
+		for (const read of tokenReads) {
+			expect(read.pos).toBeGreaterThanOrEqual(resolvedGateCall.pos)
+			expect(read.end).toBeLessThanOrEqual(resolvedGateCall.end)
+		}
+	})
+
 	it('allows trusted Indofun AIGC origins without manual token pairing', () => {
 		expect(
 			shouldExposePageBridge({

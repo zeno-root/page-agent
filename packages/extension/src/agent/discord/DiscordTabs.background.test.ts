@@ -121,6 +121,7 @@ describe('scanDiscordTabs', () => {
 		expect(api.tabs.query).toHaveBeenCalledOnce()
 		expect(api.tabs.query).toHaveBeenCalledWith({ url: DISCORD_URL_PATTERNS })
 		expect(result).toHaveLength(2)
+		expect(RESULT_KEYS).toHaveLength(14)
 		for (const observed of result) expect(Object.keys(observed).sort()).toEqual(RESULT_KEYS)
 		expect(result.map(({ tabId, windowId }) => ({ tabId, windowId }))).toEqual([
 			{ tabId: 31, windowId: 3 },
@@ -191,10 +192,48 @@ describe('scanDiscordTabs', () => {
 		expect(result[0]).toMatchObject({ tabId: 61, windowId: 6, scanStatus: 'unsupported' })
 		expect(JSON.stringify(result)).not.toContain('LEAKED_MESSAGE_BODY')
 	})
+
+	it.each([
+		['spoofed origin', { ...readyObservation, origin: 'https://evil.example' }],
+		['mismatched Discord origin', { ...readyObservation, origin: 'https://ptb.discord.com' }],
+		[
+			'non-Discord avatar',
+			{ ...readyObservation, avatarUrl: 'https://cdn.discordapp.com.evil.example/avatar.png' },
+		],
+		['insecure avatar', { ...readyObservation, avatarUrl: 'http://cdn.discordapp.com/avatar.png' }],
+		['overlong identity', { ...readyObservation, username: 'x'.repeat(257) }],
+		['control characters', { ...readyObservation, channelName: 'launch\nroom' }],
+		[
+			'inconsistent channel path',
+			{ ...readyObservation, pageType: 'channel', safePath: '/app/direct-message' },
+		],
+		[
+			'inconsistent login state',
+			{ ...readyObservation, pageType: 'login', safePath: '/login', loginState: 'logged-in' },
+		],
+		['non-canonical timestamp', { ...readyObservation, observedAt: '2026-08-14' }],
+	])('downgrades a %s content response without failing the batch', async (_name, observation) => {
+		const api = browserApi({
+			tabs: [{ id: 63, windowId: 6, url: 'https://discord.com/channels/1/2' }],
+			sendMessage: vi.fn().mockResolvedValue(observation),
+		})
+
+		await expect(scanDiscordTabs(api, 'all-windows')).resolves.toEqual([
+			expect.objectContaining({
+				tabId: 63,
+				windowId: 6,
+				origin: 'https://discord.com',
+				pageType: 'unknown',
+				safePath: '/unknown',
+				loginState: 'unknown',
+				scanStatus: 'unsupported',
+			}),
+		])
+	})
 })
 
 describe('Discord scan message contract', () => {
-	it('responds asynchronously only to the internal scan message', async () => {
+	it('responds asynchronously only to a V1 request from a trusted AIGC tab', async () => {
 		const api = browserApi({
 			tabs: [{ id: 71, windowId: 7, url: 'https://discord.com/channels/1/2' }],
 		})
@@ -202,14 +241,63 @@ describe('Discord scan message contract', () => {
 
 		expect(
 			handleDiscordTabsScanMessage(
-				{ type: 'DISCORD_TABS_SCAN', tabScope: 'all-windows' },
+				{ type: 'DISCORD_TABS_SCAN_V1', tabScope: 'all-windows' },
+				{ tab: { url: 'https://indofun.ai/page-agent' } },
 				response,
 				api
 			)
 		).toBe(true)
 		await vi.waitFor(() => expect(response).toHaveBeenCalledOnce())
 		expect(response).toHaveBeenCalledWith({ success: true, tabs: [expect.objectContaining({ tabId: 71 })] })
-		expect(handleDiscordTabsScanMessage({ type: 'OTHER' }, response, api)).toBeUndefined()
+		expect(
+			handleDiscordTabsScanMessage(
+				{ type: 'OTHER' },
+				{ tab: { url: 'https://indofun.ai/page-agent' } },
+				response,
+				api
+			)
+		).toBeUndefined()
+	})
+
+	it('accepts the trusted sender URL fallback when a runtime sender has no tab', async () => {
+		const api = browserApi({ tabs: [] })
+		const response = vi.fn()
+
+		expect(
+			handleDiscordTabsScanMessage(
+				{ type: 'DISCORD_TABS_SCAN_V1', tabScope: 'all-windows' },
+				{ url: 'http://127.0.0.1:4800/page-agent' },
+				response,
+				api
+			)
+		).toBe(true)
+		await vi.waitFor(() => expect(response).toHaveBeenCalledWith({ success: true, tabs: [] }))
+		expect(api.tabs.query).toHaveBeenCalledOnce()
+	})
+
+	it.each([
+		['untrusted Discord tab', { tab: { url: 'https://discord.com/channels/1/2' } }],
+		['untrusted top-level tab', { tab: { url: 'https://evil.example/' }, url: 'https://indofun.ai/' }],
+		['sender without a tab or URL', {}],
+	])('rejects %s without enumerating tabs', async (_name, sender) => {
+		const api = browserApi({ tabs: [] })
+		const response = vi.fn()
+
+		expect(
+			handleDiscordTabsScanMessage(
+				{ type: 'DISCORD_TABS_SCAN_V1', tabScope: 'all-windows' },
+				sender,
+				response,
+				api
+			)
+		).toBe(true)
+		await vi.waitFor(() =>
+			expect(response).toHaveBeenCalledWith({
+				success: false,
+				error: 'DISCORD_TAB_SCAN_FAILED',
+			})
+		)
+		expect(api.tabs.query).not.toHaveBeenCalled()
 	})
 })
 

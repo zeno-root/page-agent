@@ -44,3 +44,8 @@ export interface DiscordBrowserApi {
 		sendMessage(tabId: number, message: { type: 'DISCORD_DOM_OBSERVE' }): Promise<unknown>
 	}
 }
+
+export interface DiscordRuntimeSender {
+	tab?: { url?: string }
+	url?: string
+}

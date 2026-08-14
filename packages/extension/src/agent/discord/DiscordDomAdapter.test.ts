@@ -227,4 +227,55 @@ describe('observeDiscordDocument', () => {
 		expect(observed.channelName).toBe('visible-channel')
 		expect(JSON.stringify(observed)).not.toMatch(/HIDDEN_(?:MESSAGE|COMPOSER|GUILD)_SECRET/)
 	})
+
+	it('collects only visible text nodes inside a matched chrome element', () => {
+		const window = discordDocument(
+			'https://discord.com/channels/111/222',
+			`<section class="panels_v1">
+				<span class="username_v1">alice.user<span hidden>hidden@example.com</span></span>
+				<span class="displayName_v1">Alice<span aria-hidden="true">OAUTH_TOKEN_BAIT</span> Visible</span>
+			</section>
+			<header class="titleWrapper_v1">
+				<span class="guildName_v1">Product<span style="display:none">MESSAGE_BODY_BAIT</span> Guild</span>
+				<h1 class="channelName_v1">launch<span style="visibility:hidden">COMPOSER_BAIT</span>-room</h1>
+			</header>`
+		)
+
+		const observed = observe(window)
+
+		expect(observed).toMatchObject({
+			username: 'alice.user',
+			displayName: 'Alice Visible',
+			guildName: 'Product Guild',
+			channelName: 'launch-room',
+		})
+		expect(JSON.stringify(observed)).not.toMatch(
+			/hidden@example\.com|OAUTH_TOKEN_BAIT|MESSAGE_BODY_BAIT|COMPOSER_BAIT/
+		)
+	})
+
+	it('marks a broad shell unsupported when identity selectors have drifted', () => {
+		const window = discordDocument(
+			'https://discord.com/channels/111/222',
+			`<section class="panels_newVersion">
+				<span class="renamedUser_newVersion">DO_NOT_GUESS_USERNAME</span>
+				<span class="renamedProfile_newVersion">DO_NOT_GUESS_DISPLAY</span>
+			</section>
+			<header class="titleWrapper_newVersion">
+				<h1 class="channelName_newVersion">launch-room</h1>
+			</header>`
+		)
+
+		expect(observe(window)).toMatchObject({
+			pageType: 'unknown',
+			safePath: '/unknown',
+			username: null,
+			displayName: null,
+			avatarUrl: null,
+			guildName: null,
+			channelName: null,
+			loginState: 'unknown',
+			scanStatus: 'unsupported',
+		})
+	})
 })

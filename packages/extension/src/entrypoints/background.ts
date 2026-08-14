@@ -22,7 +22,7 @@ export default defineBackground(() => {
 	// message proxy
 
 	chrome.runtime.onMessage.addListener((message, sender, sendResponse): true | undefined => {
-		const discordResponse = handleDiscordTabsScanMessage(message, sendResponse, chrome)
+		const discordResponse = handleDiscordTabsScanMessage(message, sender, sendResponse, chrome)
 		if (discordResponse) {
 			return discordResponse
 		} else if (message.type === 'TAB_CONTROL') {

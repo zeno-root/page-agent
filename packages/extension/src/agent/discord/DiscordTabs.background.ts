@@ -4,9 +4,11 @@ import {
 	type DiscordBrowserTab,
 	type DiscordDomObservation,
 	type DiscordObservedIdentity,
+	type DiscordRuntimeSender,
 	type DiscordScanStatus,
 	type DiscordTabScope,
 } from './types'
+import { isTrustedIndofunAigcOrigin } from '../pageBridgeAuth'
 
 const DISCORD_URL_PATTERNS = ['https://discord.com/*', 'https://*.discord.com/*']
 const TAB_SCAN_TIMEOUT_MS = 1_000
@@ -49,10 +51,18 @@ export async function scanDiscordTabs(
 
 export function handleDiscordTabsScanMessage(
 	message: unknown,
+	sender: DiscordRuntimeSender,
 	sendResponse: (response: unknown) => void,
 	browserApi: DiscordBrowserApi
 ): true | undefined {
 	if (!isScanMessage(message)) return
+	const senderHref = sender.tab?.url ?? sender.url
+	if (!senderHref || !isTrustedIndofunAigcOrigin(senderHref)) {
+		Promise.resolve().then(() =>
+			sendResponse({ success: false, error: 'DISCORD_TAB_SCAN_FAILED' })
+		)
+		return true
+	}
 
 	scanDiscordTabs(browserApi, message.tabScope)
 		.then((tabs) => sendResponse({ success: true, tabs }))
@@ -69,7 +79,7 @@ async function observeTab(
 			browserApi.tabs.sendMessage(tab.id, { type: 'DISCORD_DOM_OBSERVE' }),
 			TAB_SCAN_TIMEOUT_MS
 		)
-		if (!isDomObservation(observation)) {
+		if (!isDomObservation(observation, safeDiscordOrigin(tab.url))) {
 			return fallbackObservation(tab, 'unsupported')
 		}
 		return { tabId: tab.id, windowId: tab.windowId, ...observation }
@@ -100,31 +110,74 @@ function fallbackObservation(
 	}
 }
 
-function isDomObservation(value: unknown): value is DiscordDomObservation {
+function isDomObservation(value: unknown, expectedOrigin: string): value is DiscordDomObservation {
 	if (!isRecord(value)) return false
 	if (!sameKeys(Object.keys(value), DOM_OBSERVATION_KEYS)) return false
-	return (
+	const fieldsValid =
 		value.adapterVersion === DISCORD_ADAPTER_VERSION &&
-		isNullableString(value.avatarUrl) &&
-		isNullableString(value.channelName) &&
-		isNullableString(value.displayName) &&
-		isNullableString(value.guildName) &&
+		isSafeAvatarUrl(value.avatarUrl) &&
+		isBoundedSafeText(value.channelName) &&
+		isBoundedSafeText(value.displayName) &&
+		isBoundedSafeText(value.guildName) &&
 		['logged-in', 'logged-out', 'unknown'].includes(String(value.loginState)) &&
 		isIsoTimestamp(value.observedAt) &&
-		typeof value.origin === 'string' &&
+		expectedOrigin !== '' &&
+		value.origin === expectedOrigin &&
 		['channel', 'dm', 'settings', 'login', 'unknown'].includes(String(value.pageType)) &&
 		['/app/channel', '/app/direct-message', '/app/settings', '/login', '/unknown'].includes(
 			String(value.safePath)
 		) &&
 		['ready', 'unsupported'].includes(String(value.scanStatus)) &&
-		isNullableString(value.username)
+		isBoundedSafeText(value.username)
+	if (!fieldsValid) return false
+	return hasConsistentObservationState(value)
+}
+
+function hasConsistentObservationState(value: Record<string, unknown>): boolean {
+	const hasIdentityEvidence = Boolean(value.username || value.displayName || value.avatarUrl)
+	if (value.pageType === 'unknown') {
+		return (
+			value.safePath === '/unknown' &&
+			value.loginState === 'unknown' &&
+			value.scanStatus === 'unsupported' &&
+			value.username === null &&
+			value.displayName === null &&
+			value.avatarUrl === null &&
+			value.guildName === null &&
+			value.channelName === null
+		)
+	}
+	if (value.pageType === 'login') {
+		return (
+			value.safePath === '/login' &&
+			value.loginState === 'logged-out' &&
+			value.scanStatus === 'ready' &&
+			!hasIdentityEvidence &&
+			value.guildName === null &&
+			value.channelName === null
+		)
+	}
+	if (!hasIdentityEvidence || value.loginState !== 'logged-in' || value.scanStatus !== 'ready') {
+		return false
+	}
+	if (value.pageType === 'channel') return value.safePath === '/app/channel'
+	if (value.pageType === 'dm') {
+		return value.safePath === '/app/direct-message' && value.guildName === null
+	}
+	return (
+		value.pageType === 'settings' &&
+		value.safePath === '/app/settings' &&
+		value.guildName === null &&
+		value.channelName === null
 	)
 }
 
-function isScanMessage(value: unknown): value is { type: 'DISCORD_TABS_SCAN'; tabScope: DiscordTabScope } {
+function isScanMessage(
+	value: unknown
+): value is { type: 'DISCORD_TABS_SCAN_V1'; tabScope: DiscordTabScope } {
 	return (
 		isRecord(value) &&
-		value.type === 'DISCORD_TABS_SCAN' &&
+		value.type === 'DISCORD_TABS_SCAN_V1' &&
 		(value.tabScope === 'current-window' || value.tabScope === 'all-windows')
 	)
 }
@@ -158,12 +211,37 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function isNullableString(value: unknown): value is string | null {
-	return value === null || typeof value === 'string'
+function isBoundedSafeText(value: unknown): value is string | null {
+	return (
+		value === null ||
+		(typeof value === 'string' && value.length <= 256 && !/[\u0000-\u001f\u007f]/.test(value))
+	)
 }
 
 function isIsoTimestamp(value: unknown): boolean {
-	return typeof value === 'string' && Number.isFinite(Date.parse(value))
+	if (typeof value !== 'string') return false
+	const date = new Date(value)
+	return Number.isFinite(date.getTime()) && date.toISOString() === value
+}
+
+function isSafeAvatarUrl(value: unknown): value is string | null {
+	if (value === null) return true
+	if (typeof value !== 'string' || value.length > 2_048) return false
+	try {
+		const url = new URL(value)
+		const allowedHost =
+			url.hostname === 'cdn.discordapp.com' ||
+			url.hostname === 'media.discordapp.net' ||
+			/^images-ext-\d+\.discordapp\.net$/.test(url.hostname)
+		return (
+			url.protocol === 'https:' &&
+			allowedHost &&
+			url.username === '' &&
+			url.password === ''
+		)
+	} catch {
+		return false
+	}
 }
 
 function sameKeys(actual: string[], expected: string[]): boolean {
