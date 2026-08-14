@@ -67,7 +67,10 @@ function sanitizeSensitiveHistory(history: HistoricalEvent[]): HistoricalEvent[]
 			return { type: 'observation', content: PERSISTED_HISTORY_REDACTION }
 		}
 		if (event.type === 'retry') {
-			return { ...event, message: PERSISTED_HISTORY_REDACTION }
+			return {
+				type: 'retry', message: PERSISTED_HISTORY_REDACTION,
+				attempt: event.attempt, maxAttempts: event.maxAttempts,
+			}
 		}
 		if (event.type === 'error') {
 			return { type: 'error', message: PERSISTED_HISTORY_REDACTION }

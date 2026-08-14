@@ -72,4 +72,22 @@ describe('session persistence privacy', () => {
 		}])
 		expect(JSON.stringify(record)).not.toContain(body)
 	})
+
+	it('allowlists known retry events instead of spreading runtime extras', () => {
+		const body = 'retry private body'
+		const record = sanitizeSessionRecord({
+			id: 'retry-sensitive', task: body, sensitive: true,
+			history: [{
+				type: 'retry', message: body, attempt: 1, maxAttempts: 3,
+				pendingBody: body, nested: { body },
+			}] as any,
+			status: 'error', createdAt: 4,
+		})
+
+		expect(record.history).toEqual([{
+			type: 'retry', message: '[sensitive Discord session content not persisted]',
+			attempt: 1, maxAttempts: 3,
+		}])
+		expect(JSON.stringify(record)).not.toContain(body)
+	})
 })

@@ -123,6 +123,17 @@ describe('handlePageControlMessage execute_javascript', () => {
 		expect(subframeResponse).toHaveBeenCalledWith({
 			success: false, error: 'PAGE_AGENT_CONFIRMATION_EXPIRED',
 		})
+		const invalidTabResponse = vi.fn()
+		handleDiscordConfirmationAuthorizationMessage({
+			type: 'DISCORD_CONFIRMATION_APPROVED_V1', confirmationId: 'approved-1',
+			authorizationToken: 'approval-token-1', tabId: 9,
+		}, {
+			url: 'https://indofun.ai/aigc', frameId: 0,
+			tab: { id: -1, url: 'https://indofun.ai/aigc' },
+		} as chrome.runtime.MessageSender, invalidTabResponse)
+		expect(invalidTabResponse).toHaveBeenCalledWith({
+			success: false, error: 'PAGE_AGENT_CONFIRMATION_EXPIRED',
+		})
 		handleDiscordConfirmationAuthorizationMessage({
 			type: 'DISCORD_CONFIRMATION_APPROVED_V1', confirmationId: 'approved-1',
 			authorizationToken: 'approval-token-1', tabId: 9,

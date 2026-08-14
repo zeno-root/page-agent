@@ -51,7 +51,8 @@ export function handleDiscordConfirmationAuthorizationMessage(
 }
 
 function isTrustedApprovalSender(sender: chrome.runtime.MessageSender): boolean {
-	if (!sender.tab?.id || sender.frameId !== 0 || !sender.url || !sender.tab.url) return false
+	if (!Number.isSafeInteger(sender.tab?.id) || Number(sender.tab?.id) <= 0 ||
+		sender.frameId !== 0 || !sender.url || !sender.tab?.url) return false
 	if (!isTrustedIndofunAigcOrigin(sender.url) || !isTrustedIndofunAigcOrigin(sender.tab.url)) {
 		return false
 	}
