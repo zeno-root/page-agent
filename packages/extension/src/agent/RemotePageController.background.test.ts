@@ -31,7 +31,7 @@ describe('handlePageControlMessage execute_javascript', () => {
 		delete (globalThis as any).chrome
 	})
 
-	it('routes JavaScript through the final content document instead of a racy background check', async () => {
+	it('executes JavaScript in MAIN world with an in-document origin guard', async () => {
 		const { scripting, tabs } = installChromeMock()
 
 		await expect(
@@ -40,12 +40,15 @@ describe('handlePageControlMessage execute_javascript', () => {
 				timeoutMs: 8_000,
 				maxLength: 4_000,
 			})
-		).resolves.toEqual({ success: true, message: 'content response' })
+		).resolves.toEqual({
+			success: true,
+			message: '✅ Executed JavaScript. Result: Example title',
+		})
 
-		expect(scripting.executeScript).not.toHaveBeenCalled()
-		expect(tabs.sendMessage).toHaveBeenCalledWith(9, expect.objectContaining({
-			action: 'execute_javascript',
+		expect(scripting.executeScript).toHaveBeenCalledWith(expect.objectContaining({
+			target: { tabId: 9 }, world: 'MAIN', args: ['return document.title'],
 		}))
+		expect(tabs.sendMessage).not.toHaveBeenCalled()
 	})
 
 	it('continues to proxy ordinary page control actions to the content script', async () => {
@@ -63,16 +66,15 @@ describe('handlePageControlMessage execute_javascript', () => {
 		})
 	})
 
-	it('does not use a check-then-execute background path when the tab navigates', async () => {
+	it('checks the final injected document instead of a preflight tab URL', async () => {
 		const { scripting, tabs } = installChromeMock()
-		tabs.sendMessage.mockResolvedValueOnce({
-			success: false, error: 'PAGE_AGENT_CONFIRMATION_REQUIRED',
-		})
-		await expect(dispatch('execute_javascript', { script: 'document.body.remove()' })).resolves.toEqual({
-			success: false, error: 'PAGE_AGENT_CONFIRMATION_REQUIRED',
-		})
+		await dispatch('execute_javascript', { script: 'document.body.remove()' })
 		expect(tabs.get).not.toHaveBeenCalled()
-		expect(scripting.executeScript).not.toHaveBeenCalled()
+		const injected = scripting.executeScript.mock.calls[0][0].func
+		const previousLocation = (globalThis as any).location
+		;(globalThis as any).location = { protocol: 'https:', hostname: 'discord.com' }
+		await expect(injected('return true')).rejects.toThrow('PAGE_AGENT_CONFIRMATION_REQUIRED')
+		;(globalThis as any).location = previousLocation
 	})
 
 	it('does not log missing content-script receivers as extension errors', async () => {
