@@ -119,11 +119,24 @@ export function handleTabControlMessage(
 
 		case 'capture_visible_tab': {
 			debug('capture_visible_tab', payload)
-			chrome.tabs
-				.captureVisibleTab(payload.windowId, { format: 'png' })
-				.then((dataUrl) => {
-					sendResponse({ success: true, dataUrl })
-				})
+			const capture = async () => {
+				if (Number.isInteger(payload.tabId)) {
+					const target = await chrome.tabs.update(payload.tabId, { active: true })
+					if (target?.id !== payload.tabId || target?.windowId !== payload.windowId) {
+						throw new Error('DISCORD_TARGET_CHANGED')
+					}
+					const [before] = await chrome.tabs.query({ active: true, windowId: payload.windowId })
+					if (before?.id !== payload.tabId) throw new Error('DISCORD_TARGET_CHANGED')
+				}
+				const dataUrl = await chrome.tabs.captureVisibleTab(payload.windowId, { format: 'png' })
+				if (Number.isInteger(payload.tabId)) {
+					const [after] = await chrome.tabs.query({ active: true, windowId: payload.windowId })
+					if (after?.id !== payload.tabId) throw new Error('DISCORD_TARGET_CHANGED')
+				}
+				return dataUrl
+			}
+			capture()
+				.then((dataUrl) => sendResponse({ success: true, dataUrl }))
 				.catch((error) => {
 					sendResponse({ error: error instanceof Error ? error.message : String(error) })
 				})

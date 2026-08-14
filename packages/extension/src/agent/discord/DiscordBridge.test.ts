@@ -80,8 +80,14 @@ describe('Discord page bridge', () => {
 			discordConnectionId: 'bad@example.test',
 			targetTabId: -1,
 		})
-		expect(config.discordConnectionId).toBeNull()
-		expect(config.targetTabId).toBeUndefined()
+		expect(config).not.toHaveProperty('discordConnectionId')
+		expect(config).not.toHaveProperty('targetTabId')
+	})
+
+	it('does not add null Discord fields to ordinary Page Agent tasks', () => {
+		const config = buildPageAgentExecuteConfig({ baseURL: '/proxy', model: 'server-configured' })
+		expect(config).not.toHaveProperty('discordConnectionId')
+		expect(config).not.toHaveProperty('targetTabId')
 	})
 	it('rejects an unanswered scan at a bounded timeout and removes its response listener', async () => {
 		const harness = createWindowHarness()

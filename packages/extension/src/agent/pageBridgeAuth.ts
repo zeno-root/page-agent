@@ -77,21 +77,25 @@ interface DiscordBridgeRequestOptions {
 }
 
 export function buildPageAgentExecuteConfig(config: Record<string, any>) {
-	return {
+	const sanitized = {
 		baseURL: config.baseURL,
 		model: config.model,
 		apiKey: config.apiKey,
-		discordConnectionId: isBoundedIdentifier(config.discordConnectionId)
-			? config.discordConnectionId
-			: null,
-		targetTabId: Number.isSafeInteger(config.targetTabId) && config.targetTabId > 0
-			? config.targetTabId
-			: undefined,
 		systemInstruction: config.systemInstruction,
 		includeInitialTab: config.includeInitialTab,
 		experimentalIncludeAllTabs: config.experimentalIncludeAllTabs,
 		appearance: config.appearance,
 	}
+	if (Number.isSafeInteger(config.targetTabId) && config.targetTabId > 0) {
+		return {
+			...sanitized,
+			discordConnectionId: isBoundedIdentifier(config.discordConnectionId)
+				? config.discordConnectionId
+				: null,
+			targetTabId: config.targetTabId,
+		}
+	}
+	return sanitized
 }
 
 export function createDiscordBridgeApi(

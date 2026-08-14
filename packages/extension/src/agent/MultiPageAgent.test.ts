@@ -39,6 +39,7 @@ describe('DiscordTaskTargetBinding', () => {
 		['non Discord origin', { ...READY_TARGET, origin: 'https://example.test' }],
 		['changed Discord origin', { ...READY_TARGET, origin: 'https://ptb.discord.com' }],
 		['changed visible username', { ...READY_TARGET, username: 'other.user' }],
+		['changed visible display name', { ...READY_TARGET, displayName: 'Other User' }],
 		['changed visible avatar', { ...READY_TARGET, avatarUrl: 'https://cdn.discordapp.com/avatars/2/other.webp' }],
 	])('fails closed with DISCORD_TARGET_CHANGED for %s', async (_name, changed) => {
 		const getSnapshot = vi

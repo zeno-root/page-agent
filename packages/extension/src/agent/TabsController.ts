@@ -35,6 +35,7 @@ export class TabsController {
 	private tabGroupId: number | null = null
 	private experimentalIncludeAllTabs = false
 	private task: string = ''
+	private assertTargetCurrent: (() => Promise<void>) | null = null
 
 	async init(task: string, options: TabsInitOptions = {}) {
 		const { includeInitialTab = true, experimentalIncludeAllTabs = false, targetTabId } = options
@@ -58,6 +59,9 @@ export class TabsController {
 		this.experimentalIncludeAllTabs = experimentalIncludeAllTabs
 		this.task = task
 		this.fixedTargetTabId = Number.isInteger(targetTabId) ? Number(targetTabId) : null
+		this.assertTargetCurrent = typeof options.assertTargetCurrent === 'function'
+			? options.assertTargetCurrent
+			: null
 
 		if (this.fixedTargetTabId !== null) {
 			const target = await sendMessage({
@@ -345,16 +349,26 @@ export class TabsController {
 	async captureVisibleTab(): Promise<string> {
 		if (!this.windowId) throw new Error('TabsController not initialized.')
 		debug('captureVisibleTab', this.windowId)
+		if (this.fixedTargetTabId !== null) {
+			await this.assertTargetCurrent?.()
+			await this.activateTab(this.fixedTargetTabId)
+			await this.assertTargetCurrent?.()
+		}
 
 		const result = await sendMessage({
 			type: 'TAB_CONTROL',
 			action: 'capture_visible_tab',
-			payload: { windowId: this.windowId },
+			payload: {
+				windowId: this.windowId,
+				...(this.fixedTargetTabId !== null ? { tabId: this.fixedTargetTabId } : {}),
+			},
 		})
 
 		if (!result?.success) {
+			if (result?.error === 'DISCORD_TARGET_CHANGED') throw targetChangedError()
 			throw new Error(`Failed to capture visible tab: ${result?.error}`)
 		}
+		if (this.fixedTargetTabId !== null) await this.assertTargetCurrent?.()
 
 		const dataUrl = String(result.dataUrl || '')
 		const preview = dataUrl.length > 140 ? `${dataUrl.slice(0, 140)}...` : dataUrl
@@ -596,6 +610,7 @@ export interface TabsInitOptions {
 	includeInitialTab?: boolean
 	experimentalIncludeAllTabs?: boolean
 	targetTabId?: number
+	assertTargetCurrent?: () => Promise<void>
 }
 
 export type TabAction =

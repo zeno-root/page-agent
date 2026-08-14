@@ -31,6 +31,7 @@ interface DiscordTargetSnapshot {
 	tabId: number
 	origin: string
 	username?: string | null
+	displayName?: string | null
 	avatarUrl?: string | null
 	loginState?: string
 }
@@ -58,7 +59,7 @@ export class DiscordTaskTargetBinding {
 		if (!this.frozenSnapshot) throw targetChangedError()
 		const current = await this.getSnapshot(this.context.targetTabId)
 		if (!isValidDiscordTargetSnapshot(current, this.context.targetTabId)) throw targetChangedError()
-		for (const key of ['tabId', 'origin', 'username', 'avatarUrl', 'loginState'] as const) {
+		for (const key of ['tabId', 'origin', 'username', 'displayName', 'avatarUrl', 'loginState'] as const) {
 			if (targetIdentityValue(current, key) !== targetIdentityValue(this.frozenSnapshot, key)) {
 				throw targetChangedError()
 			}
@@ -68,10 +69,12 @@ export class DiscordTaskTargetBinding {
 
 function targetIdentityValue(
 	snapshot: DiscordTargetSnapshot,
-	key: 'tabId' | 'origin' | 'username' | 'avatarUrl' | 'loginState'
+	key: 'tabId' | 'origin' | 'username' | 'displayName' | 'avatarUrl' | 'loginState'
 ): string | number | null {
 	const value = snapshot[key]
-	if (key === 'username') return typeof value === 'string' ? value.trim().toLowerCase() : null
+	if (key === 'username' || key === 'displayName') {
+		return typeof value === 'string' ? value.trim().toLowerCase() : null
+	}
 	if (key === 'avatarUrl' && typeof value === 'string') {
 		try {
 			const url = new URL(value)
@@ -170,6 +173,7 @@ export class MultiPageAgent extends PageAgentCore {
 					includeInitialTab,
 					experimentalIncludeAllTabs,
 					targetTabId: targetBinding?.context.targetTabId,
+					assertTargetCurrent: targetBinding ? () => targetBinding.assertCurrent() : undefined,
 				})
 				const selectedUploadFile = config.getSelectedUploadFile?.()
 				if (selectedUploadFile) {
