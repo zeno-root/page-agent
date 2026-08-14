@@ -127,6 +127,27 @@ describe('Discord privacy integration', () => {
 		expect(JSON.stringify(persisted)).not.toMatch(SECRET_PATTERN)
 	})
 
+	it('real getBrowserState never passes visible page content to a console alias', async () => {
+		vi.resetModules()
+		const debug = vi.spyOn(console, 'debug').mockImplementation(() => {})
+		vi.stubGlobal('chrome', {
+			runtime: { sendMessage: vi.fn(async () => ({
+				url: 'https://discord.com/channels/1/2', title: 'Discord', header: '',
+				content: SECRET, footer: '',
+			})) },
+		})
+		const { RemotePageController } = await import('../RemotePageController')
+		const controller = new RemotePageController({
+			currentTabId: 11,
+			getTabInfo: vi.fn(async () => ({ url: 'https://discord.com/channels/1/2', title: 'Discord' })),
+			summarizeTabs: vi.fn(async () => 'one safe tab'),
+		} as any)
+
+		const state = await controller.getBrowserState()
+		expect(state.content).toBe(SECRET)
+		expect(JSON.stringify(debug.mock.calls)).not.toMatch(SECRET_PATTERN)
+	})
+
 	it('AST privacy sentinel covers every Task 8-11 bridge, execution, UI and persistence sink', () => {
 		const files = [
 			'../pageBridgeAuth.ts', '../MultiPageAgent.ts', '../RemotePageController.ts',
@@ -144,17 +165,30 @@ describe('Discord privacy integration', () => {
 		const forbiddenIdentifiers = /^(?:content|fullContent|email|token|accessToken|refreshToken|clientSecret|cookie|authorization|currentTask|history|body)$/i
 		for (const { file, source: value } of sources) {
 			const tree = ts.createSourceFile(file, value, ts.ScriptTarget.Latest, true, file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
+			const consoleAliases = new Set<string>()
+			const findAliases = (node: ts.Node) => {
+				if (
+					ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
+					&& ts.isCallExpression(node.initializer) && ts.isPropertyAccessExpression(node.initializer.expression)
+					&& node.initializer.expression.name.text === 'bind'
+					&& ts.isPropertyAccessExpression(node.initializer.expression.expression)
+					&& node.initializer.expression.expression.expression.getText(tree) === 'console'
+				) consoleAliases.add(node.name.text)
+				ts.forEachChild(node, findAliases)
+			}
+			findAliases(tree)
 			const inspect = (node: ts.Node) => {
-				if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
-					const owner = node.expression.expression.getText(tree)
-					const method = node.expression.name.text
-					const isConsole = owner === 'console' && ['log', 'info', 'warn', 'error', 'debug'].includes(method)
+				if (ts.isCallExpression(node)) {
+					const isAlias = ts.isIdentifier(node.expression) && consoleAliases.has(node.expression.text)
+					const owner = ts.isPropertyAccessExpression(node.expression) ? node.expression.expression.getText(tree) : ''
+					const method = ts.isPropertyAccessExpression(node.expression) ? node.expression.name.text : ''
+					const isConsole = isAlias || (owner === 'console' && ['log', 'info', 'warn', 'error', 'debug'].includes(method))
 					const isStorageWrite = /storage\.(?:local|sync)$/.test(owner) && method === 'set'
 					if (isConsole || isStorageWrite) {
 						const leaked = node.arguments.some((argument) => {
 							let found = false
 							const visitArgument = (child: ts.Node) => {
-								if (ts.isIdentifier(child) && forbiddenIdentifiers.test(child.text)) found = true
+								if (ts.isIdentifier(child) && (forbiddenIdentifiers.test(child.text) || /^(?:browserState|payload)$/.test(child.text))) found = true
 								if (!found) ts.forEachChild(child, visitArgument)
 							}
 							visitArgument(argument)

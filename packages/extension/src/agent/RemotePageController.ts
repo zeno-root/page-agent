@@ -154,7 +154,7 @@ export class RemotePageController {
 		const sum = await this.tabsController.summarizeTabs()
 		browserState.header = sum + '\n\n' + (browserState.header || '')
 
-		debug('getBrowserState: success', this.currentTabId, browserState)
+		debug('getBrowserState: success', this.currentTabId)
 
 		return browserState
 	}
