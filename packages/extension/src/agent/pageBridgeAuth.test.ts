@@ -88,6 +88,29 @@ describe('content script page bridge authorization', () => {
 		expect(pageReads).toBe(1)
 	})
 
+	it.each([
+		'http://indofun.ai/page-agent',
+		'http://indofun.ai:3333/page-agent',
+		'http://www.indofun.ai/page-agent',
+		'http://api.indofun.ai/page-agent',
+	])('rejects cleartext production origin %s before reading either token', async (href) => {
+		let reads = 0
+		await expect(
+			authorizePageBridgeOrigin({
+				href,
+				readExtensionToken: async () => {
+					reads += 1
+					return 'secret'
+				},
+				readPageToken: () => {
+					reads += 1
+					return 'secret'
+				},
+			})
+		).resolves.toBe(false)
+		expect(reads).toBe(0)
+	})
+
 	it('keeps both real entrypoint token reads inside the origin-gated helper callbacks', () => {
 		const contentPath = path.resolve(__dirname, '../entrypoints/content.ts')
 		const source = fs.readFileSync(contentPath, 'utf8')
@@ -143,11 +166,25 @@ describe('content script page bridge authorization', () => {
 		).toBe(true)
 		expect(
 			shouldExposePageBridge({
+				href: 'http://[::1]:4800/',
+				extensionToken: 'extension-token',
+				pageToken: null,
+			})
+		).toBe(true)
+		expect(
+			shouldExposePageBridge({
 				href: 'https://indofun.ai/',
 				extensionToken: 'extension-token',
 				pageToken: null,
 			})
 		).toBe(true)
+		expect(
+			shouldExposePageBridge({
+				href: 'http://indofun.ai/',
+				extensionToken: 'extension-token',
+				pageToken: 'extension-token',
+			})
+		).toBe(false)
 		expect(
 			shouldExposePageBridge({
 				href: 'https://indofun.ai:3333/',

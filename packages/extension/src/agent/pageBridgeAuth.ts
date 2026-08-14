@@ -1,6 +1,10 @@
-const TRUSTED_AIGC_HOSTS = new Set([
+const LOOPBACK_AIGC_HOSTS = new Set([
 	'localhost:4800',
 	'127.0.0.1:4800',
+	'[::1]:4800',
+])
+
+const SECURE_AIGC_HOSTS = new Set([
 	'indofun.ai',
 	'indofun.ai:3333',
 	'www.indofun.ai',
@@ -66,11 +70,28 @@ interface DiscordConfirmationInput {
 	confirmationId: string
 }
 
+interface DiscordBridgeRequestOptions {
+	requestTimeoutMs?: number
+	setTimeout?: (callback: () => void, delay: number) => unknown
+	clearTimeout?: (id: unknown) => void
+}
+
 export function createDiscordBridgeApi(
 	windowRef: DiscordBridgeWindow,
 	targetOrigin: string,
-	nextId: () => number
+	nextId: () => number,
+	requestOptions: DiscordBridgeRequestOptions = {}
 ) {
+	const requestTimeoutMs =
+		Number.isFinite(requestOptions.requestTimeoutMs) &&
+		Number(requestOptions.requestTimeoutMs) > 0 &&
+		Number(requestOptions.requestTimeoutMs) <= 30_000
+			? Number(requestOptions.requestTimeoutMs)
+			: 5_000
+	const setRequestTimeout =
+		requestOptions.setTimeout ?? ((callback, delay) => globalThis.setTimeout(callback, delay))
+	const clearRequestTimeout =
+		requestOptions.clearTimeout ?? ((id) => globalThis.clearTimeout(id as ReturnType<typeof setTimeout>))
 	const unsupported = (capability: 'discordTargetV1' | 'discordConfirmV1') => {
 		const error = new Error(`${capability} is not available in this extension version`) as Error & {
 			code: string
@@ -86,7 +107,11 @@ export function createDiscordBridgeApi(
 		scanDiscordTabs(input: DiscordScanInput) {
 			const payload = validateScanInput(input)
 			if (!payload) return Promise.reject(new TypeError('Invalid Discord scan request'))
-			return requestDiscordScan(windowRef, targetOrigin, nextId(), payload)
+			return requestDiscordScan(windowRef, targetOrigin, nextId(), payload, {
+				requestTimeoutMs,
+				setTimeout: setRequestTimeout,
+				clearTimeout: clearRequestTimeout,
+			})
 		},
 		getDiscordTabSnapshot(input: DiscordTabInput) {
 			if (!validateTabInput(input))
@@ -189,9 +214,23 @@ function requestDiscordScan(
 	windowRef: DiscordBridgeWindow,
 	targetOrigin: string,
 	id: number,
-	payload: { tabScope: 'current-window' | 'all-windows' }
+	payload: { tabScope: 'current-window' | 'all-windows' },
+	requestOptions: Required<DiscordBridgeRequestOptions>
 ): Promise<unknown[]> {
 	return new Promise((resolve, reject) => {
+		let settled = false
+		let timeoutId: unknown = null
+		const cleanup = () => {
+			windowRef.removeEventListener('message', handleMessage)
+			if (timeoutId !== null) requestOptions.clearTimeout(timeoutId)
+			timeoutId = null
+		}
+		const finish = (handler: (value: any) => void, value: unknown) => {
+			if (settled) return
+			settled = true
+			cleanup()
+			handler(value)
+		}
 		const handleMessage = (event: DiscordBridgeMessageEvent) => {
 			if (event.source !== windowRef || event.origin !== targetOrigin) return
 			if (!isRecord(event.data)) return
@@ -202,14 +241,13 @@ function requestDiscordScan(
 			) {
 				return
 			}
-			windowRef.removeEventListener('message', handleMessage)
 			if (
 				sameKeys(Object.keys(event.data), ['action', 'channel', 'errorCode', 'id']) &&
 				typeof event.data.errorCode === 'string'
 			) {
 				const error = new Error(event.data.errorCode) as Error & { code: string }
 				error.code = event.data.errorCode
-				reject(error)
+				finish(reject, error)
 				return
 			}
 			if (
@@ -218,21 +256,32 @@ function requestDiscordScan(
 			) {
 				const error = new Error('DISCORD_BRIDGE_INVALID_RESPONSE') as Error & { code: string }
 				error.code = 'DISCORD_BRIDGE_INVALID_RESPONSE'
-				reject(error)
+				finish(reject, error)
 				return
 			}
-			resolve(event.data.payload)
+			finish(resolve, event.data.payload)
 		}
 		windowRef.addEventListener('message', handleMessage)
-		windowRef.postMessage(
-			{
-				channel: 'PAGE_AGENT_EXT_REQUEST',
-				id,
-				action: 'DISCORD_SCAN_V1',
-				payload,
-			},
-			targetOrigin
-		)
+		timeoutId = requestOptions.setTimeout(() => {
+			const error = new Error('PAGE_AGENT_DISCORD_SCAN_TIMEOUT') as Error & { code: string }
+			error.code = 'PAGE_AGENT_DISCORD_SCAN_TIMEOUT'
+			finish(reject, error)
+		}, requestOptions.requestTimeoutMs)
+		try {
+			windowRef.postMessage(
+				{
+					channel: 'PAGE_AGENT_EXT_REQUEST',
+					id,
+					action: 'DISCORD_SCAN_V1',
+					payload,
+				},
+				targetOrigin
+			)
+		} catch {
+			const error = new Error('PAGE_AGENT_DISCORD_BRIDGE_UNAVAILABLE') as Error & { code: string }
+			error.code = 'PAGE_AGENT_DISCORD_BRIDGE_UNAVAILABLE'
+			finish(reject, error)
+		}
 	})
 }
 
@@ -440,8 +489,9 @@ function trustedOrigin(href: string): string {
 export function isTrustedIndofunAigcOrigin(href: string): boolean {
 	try {
 		const url = new URL(href)
-		if (!['http:', 'https:'].includes(url.protocol)) return false
-		return TRUSTED_AIGC_HOSTS.has(url.host)
+		if (url.protocol === 'http:') return LOOPBACK_AIGC_HOSTS.has(url.host)
+		if (url.protocol !== 'https:') return false
+		return LOOPBACK_AIGC_HOSTS.has(url.host) || SECURE_AIGC_HOSTS.has(url.host)
 	} catch {
 		return false
 	}
@@ -472,6 +522,16 @@ export function shouldExposePageBridge({
 	pageToken: string | null | undefined
 }): boolean {
 	if (isTrustedIndofunAigcOrigin(href)) return true
+	if (isCleartextProductionAigcOrigin(href)) return false
 	if (!extensionToken || !pageToken) return false
 	return pageToken === extensionToken
+}
+
+function isCleartextProductionAigcOrigin(href: string): boolean {
+	try {
+		const url = new URL(href)
+		return url.protocol === 'http:' && SECURE_AIGC_HOSTS.has(url.host)
+	} catch {
+		return false
+	}
 }

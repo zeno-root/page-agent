@@ -322,6 +322,7 @@ describe('Discord scan message contract', () => {
 	it.each([
 		['untrusted Discord tab', { tab: { url: 'https://discord.com/channels/1/2' } }],
 		['untrusted top-level tab', { tab: { url: 'https://evil.example/' }, url: 'https://indofun.ai/' }],
+		['cleartext production tab', { tab: { url: 'http://indofun.ai/page-agent' } }],
 		['sender without a tab or URL', {}],
 	])('rejects %s without enumerating tabs', async (_name, sender) => {
 		const api = browserApi({ tabs: [] })

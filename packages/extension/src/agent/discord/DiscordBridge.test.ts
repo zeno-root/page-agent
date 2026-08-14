@@ -46,6 +46,36 @@ function createWindowHarness() {
 }
 
 describe('Discord page bridge', () => {
+	it('rejects an unanswered scan at a bounded timeout and removes its response listener', async () => {
+		const harness = createWindowHarness()
+		let timeoutCallback: (() => void) | null = null
+		let timeoutDelay = 0
+		let clearedTimeouts = 0
+		const api = createDiscordBridgeApi(harness.windowRef, 'https://indofun.ai', () => 3, {
+			requestTimeoutMs: 250,
+			setTimeout(callback, delay) {
+				timeoutCallback = callback
+				timeoutDelay = delay
+				return 91
+			},
+			clearTimeout(id) {
+				expect(id).toBe(91)
+				clearedTimeouts += 1
+			},
+		})
+
+		const pending = api.scanDiscordTabs({ tabScope: 'all_windows' })
+		expect(timeoutDelay).toBe(250)
+		expect(harness.listenerCount()).toBe(1)
+		expect(timeoutCallback).not.toBeNull()
+		const fireTimeout = timeoutCallback as unknown as () => void
+		fireTimeout()
+
+		await expect(pending).rejects.toMatchObject({ code: 'PAGE_AGENT_DISCORD_SCAN_TIMEOUT' })
+		expect(harness.listenerCount()).toBe(0)
+		expect(clearedTimeouts).toBe(1)
+	})
+
 	it('declares only the end-to-end scan capability and rejects future methods explicitly', async () => {
 		const harness = createWindowHarness()
 		const api = createDiscordBridgeApi(harness.windowRef, 'https://indofun.ai', () => 1)
