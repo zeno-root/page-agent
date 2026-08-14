@@ -1,0 +1,195 @@
+import {
+	DISCORD_ADAPTER_VERSION,
+	type DiscordDomObservation,
+	type DiscordObservedIdentity,
+	type DiscordPageType,
+	type DiscordSafePath,
+} from './types'
+
+type SelectorGroup = ReadonlyArray<string>
+
+export const DISCORD_SELECTORS = Object.freeze({
+	identityPanel: [
+		'[class*="sidebar_"] [class*="panels_"]',
+		'[class*="panels_"]',
+	] satisfies SelectorGroup,
+	username: [
+		'[class*="username_"]',
+		'[class*="userTag_"]',
+	] satisfies SelectorGroup,
+	displayName: [
+		'[class*="displayName_"]',
+		'[class*="globalName_"]',
+		'[class*="nameTag_"] [class*="name_"]',
+	] satisfies SelectorGroup,
+	avatar: [
+		'[class*="avatarWrapper_"] img[class*="avatar_"]',
+		'img[class*="avatar_"]',
+	] satisfies SelectorGroup,
+	pageHeader: [
+		'header[class*="titleWrapper_"]',
+		'[class*="titleWrapper_"]',
+	] satisfies SelectorGroup,
+	guildName: [
+		'[class*="guildName_"]',
+		'[class*="communityInfoPill_"] [class*="text_"]',
+	] satisfies SelectorGroup,
+	channelName: [
+		'[class*="channelName_"]',
+		'h1[class*="title_"]',
+	] satisfies SelectorGroup,
+	settingsShell: [
+		'[class*="standardSidebarView_"] [class*="sidebarRegion_"]',
+		'[class*="standardSidebarView_"] nav[aria-label$="Settings"]',
+	] satisfies SelectorGroup,
+	loginShell: [
+		'form[class*="authBox_"]',
+		'[class*="authBox_"] form',
+	] satisfies SelectorGroup,
+})
+
+const PAGE_SUMMARIES: Record<DiscordPageType, DiscordSafePath> = {
+	channel: '/app/channel',
+	dm: '/app/direct-message',
+	settings: '/app/settings',
+	login: '/login',
+	unknown: '/unknown',
+}
+
+export function observeDiscordDocument(
+	document: Document,
+	location: Location
+): Omit<DiscordObservedIdentity, 'tabId' | 'windowId'> {
+	const identityPanel = findVisible(document, DISCORD_SELECTORS.identityPanel)
+	const settingsShell = findVisible(document, DISCORD_SELECTORS.settingsShell)
+	const loginShell = findVisible(document, DISCORD_SELECTORS.loginShell)
+	const pageHeader = findVisible(document, DISCORD_SELECTORS.pageHeader)
+	const pageType = classifyPage(location.pathname, {
+		hasIdentityPanel: Boolean(identityPanel),
+		hasSettingsShell: Boolean(settingsShell),
+		hasLoginShell: Boolean(loginShell),
+		hasPageHeader: Boolean(pageHeader),
+	})
+
+	if (pageType === 'unknown') return unknownObservation(safeDiscordOrigin(location))
+
+	const username = identityPanel
+		? textFrom(identityPanel, DISCORD_SELECTORS.username)
+		: null
+	const displayName = identityPanel
+		? textFrom(identityPanel, DISCORD_SELECTORS.displayName)
+		: null
+	const avatarUrl = identityPanel
+		? safeAvatarUrl(findVisible(identityPanel, DISCORD_SELECTORS.avatar))
+		: null
+	const guildName =
+		pageType === 'channel' && pageHeader
+			? textFrom(pageHeader, DISCORD_SELECTORS.guildName)
+			: null
+	const channelName =
+		(pageType === 'channel' || pageType === 'dm') && pageHeader
+			? textFrom(pageHeader, DISCORD_SELECTORS.channelName)
+			: null
+
+	return {
+		origin: safeDiscordOrigin(location),
+		pageType,
+		safePath: PAGE_SUMMARIES[pageType],
+		username,
+		displayName,
+		avatarUrl,
+		guildName,
+		channelName,
+		loginState: pageType === 'login' ? 'logged-out' : 'logged-in',
+		observedAt: new Date().toISOString(),
+		adapterVersion: DISCORD_ADAPTER_VERSION,
+		scanStatus: 'ready',
+	}
+}
+
+function classifyPage(
+	pathname: string,
+	chromeState: {
+		hasIdentityPanel: boolean
+		hasSettingsShell: boolean
+		hasLoginShell: boolean
+		hasPageHeader: boolean
+	}
+): DiscordPageType {
+	if (chromeState.hasSettingsShell) return 'settings'
+	if (pathname === '/login' && chromeState.hasLoginShell) return 'login'
+	if (!chromeState.hasIdentityPanel || !chromeState.hasPageHeader) return 'unknown'
+	if (/^\/channels\/@me\/[^/]+\/?$/.test(pathname)) return 'dm'
+	if (/^\/channels\/[^/@][^/]*\/[^/]+\/?$/.test(pathname)) return 'channel'
+	return 'unknown'
+}
+
+function findVisible(root: ParentNode, selectors: SelectorGroup): Element | null {
+	for (const selector of selectors) {
+		for (const candidate of root.querySelectorAll(selector)) {
+			if (isVisible(candidate)) return candidate
+		}
+	}
+	return null
+}
+
+function isVisible(element: Element): boolean {
+	if (element.closest('[hidden], [aria-hidden="true"], [inert]')) return false
+	const view = element.ownerDocument.defaultView
+	if (!view) return true
+	for (let current: Element | null = element; current; current = current.parentElement) {
+		const style = view.getComputedStyle(current)
+		if (style.display === 'none' || style.visibility === 'hidden') return false
+	}
+	return true
+}
+
+function textFrom(root: ParentNode, selectors: SelectorGroup): string | null {
+	const element = findVisible(root, selectors)
+	if (!element) return null
+	const value = element.textContent?.replace(/\s+/g, ' ').trim() ?? ''
+	return value ? value.slice(0, 128) : null
+}
+
+function safeAvatarUrl(element: Element | null): string | null {
+	if (!element) return null
+	const view = element.ownerDocument.defaultView
+	if (!view || !(element instanceof view.HTMLImageElement)) return null
+	try {
+		const url = new URL(element.src)
+		const hostAllowed =
+			url.hostname === 'cdn.discordapp.com' ||
+			url.hostname === 'media.discordapp.net' ||
+			/^images-ext-\d+\.discordapp\.net$/.test(url.hostname)
+		return url.protocol === 'https:' && hostAllowed ? url.href : null
+	} catch {
+		return null
+	}
+}
+
+function safeDiscordOrigin(location: Location): string {
+	try {
+		const url = new URL(location.href)
+		const hostAllowed = url.hostname === 'discord.com' || url.hostname.endsWith('.discord.com')
+		return url.protocol === 'https:' && hostAllowed ? url.origin : ''
+	} catch {
+		return ''
+	}
+}
+
+function unknownObservation(origin: string): DiscordDomObservation {
+	return {
+		origin,
+		pageType: 'unknown',
+		safePath: '/unknown',
+		username: null,
+		displayName: null,
+		avatarUrl: null,
+		guildName: null,
+		channelName: null,
+		loginState: 'unknown',
+		observedAt: new Date().toISOString(),
+		adapterVersion: DISCORD_ADAPTER_VERSION,
+		scanStatus: 'unsupported',
+	}
+}

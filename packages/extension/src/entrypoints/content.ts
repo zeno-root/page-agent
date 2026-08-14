@@ -5,6 +5,7 @@ import {
 	shouldStopContentPolling,
 } from '@/agent/contentRuntimeGuards'
 import { isTrustedIndofunAigcOrigin, shouldExposePageBridge } from '@/agent/pageBridgeAuth'
+import { observeDiscordDocument } from '@/agent/discord/DiscordDomAdapter'
 
 // import { DEMO_CONFIG } from '@/agent/constants'
 
@@ -17,10 +18,18 @@ export default defineContentScript({
 	main() {
 		console.debug(`${DEBUG_PREFIX} Loaded on ${window.location.href}`)
 		initPageController()
+		initializeDiscordDomObserver()
 		initializePlatformAppearanceObserver()
 		void initializePageBridge()
 	},
 })
+
+function initializeDiscordDomObserver() {
+	chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+		if (message?.type !== 'DISCORD_DOM_OBSERVE') return
+		sendResponse(observeDiscordDocument(document, window.location))
+	})
+}
 
 function initializePlatformAppearanceObserver() {
 	if (!isTrustedIndofunAigcOrigin(window.location.href)) return

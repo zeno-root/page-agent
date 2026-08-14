@@ -1,6 +1,7 @@
 import { handlePageControlMessage } from '@/agent/RemotePageController.background'
 import { handleTabControlMessage, setupTabEventsPort } from '@/agent/TabsController.background'
 import { handleLlmFetchMessage } from '@/agent/backgroundFetch'
+import { handleDiscordTabsScanMessage } from '@/agent/discord/DiscordTabs.background'
 
 export default defineBackground(() => {
 	console.log('[Background] Service Worker started')
@@ -21,7 +22,10 @@ export default defineBackground(() => {
 	// message proxy
 
 	chrome.runtime.onMessage.addListener((message, sender, sendResponse): true | undefined => {
-		if (message.type === 'TAB_CONTROL') {
+		const discordResponse = handleDiscordTabsScanMessage(message, sendResponse, chrome)
+		if (discordResponse) {
+			return discordResponse
+		} else if (message.type === 'TAB_CONTROL') {
 			return handleTabControlMessage(message, sender, sendResponse)
 		} else if (message.type === 'PAGE_CONTROL') {
 			return handlePageControlMessage(message, sender, sendResponse)
