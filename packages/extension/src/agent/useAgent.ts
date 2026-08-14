@@ -55,6 +55,7 @@ export function useAgent(options: UseAgentOptions = {}): UseAgentResult {
 	const [history, setHistory] = useState<HistoricalEvent[]>([])
 	const [activity, setActivity] = useState<AgentActivity | null>(null)
 	const [currentTask, setCurrentTask] = useState('')
+	const currentTaskSensitiveRef = useRef(false)
 	const [config, setConfig] = useState<ExtConfig | null>(null)
 
 	useEffect(() => {
@@ -96,6 +97,7 @@ export function useAgent(options: UseAgentOptions = {}): UseAgentResult {
 			setStatus(newStatus)
 			if (newStatus !== 'running') {
 				setActivity(null)
+				currentTaskSensitiveRef.current = agent.hasSensitiveDiscordMutation
 			}
 		}
 
@@ -125,6 +127,7 @@ export function useAgent(options: UseAgentOptions = {}): UseAgentResult {
 		if (!agent) throw new Error('Agent not initialized')
 
 		setCurrentTask(task)
+		currentTaskSensitiveRef.current = false
 		setHistory([])
 		return agent.execute(task)
 	}, [])
@@ -134,7 +137,7 @@ export function useAgent(options: UseAgentOptions = {}): UseAgentResult {
 	}, [])
 
 	const isCurrentTaskSensitive = useCallback(
-		() => agentRef.current?.hasSensitiveDiscordMutation ?? false,
+		() => currentTaskSensitiveRef.current,
 		[]
 	)
 
