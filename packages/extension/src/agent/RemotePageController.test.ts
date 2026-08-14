@@ -204,9 +204,32 @@ describe('RemotePageController executeJavascript', () => {
 		const controller = new RemotePageController(createTabsController('https://discord.com/channels/1/2'))
 		await controller.scroll({ down: true, numPages: 1 })
 		const secret = 'private message body'
-		const telemetry = controller.sanitizeToolTelemetry('input_text', { index: 4, text: secret })
+		const telemetry = await controller.sanitizeToolTelemetry('input_text', { index: 4, text: secret })
 		expect(telemetry.redacted).toBe(true)
 		expect(JSON.stringify(telemetry)).not.toContain(secret)
 		expect(telemetry.input).toEqual({ index: 4, text: '[redacted Discord content: 20 characters]' })
+	})
+
+	it('redacts every potential mutation without relying on a cached Discord URL', async () => {
+		installChromeMock()
+		const controller = new RemotePageController(createTabsController('https://example.test/'))
+		const secret = 'private body after navigation'
+
+		for (const [tool, input] of [
+			['click_element_by_index', { index: 4 }],
+			['input_text', { index: 4, text: secret }],
+			['press_key', { key: 'Enter' }],
+			['select_dropdown_option', { index: 4, text: secret }],
+			['upload_file', { index: 4, file: secret }],
+			['execute_javascript', { script: secret }],
+		] as const) {
+			const telemetry = await controller.sanitizeToolTelemetry(tool, input)
+			expect(telemetry.redacted, tool).toBe(true)
+			expect(JSON.stringify(telemetry), tool).not.toContain(secret)
+		}
+
+		await expect(controller.sanitizeToolTelemetry('scroll', { down: true })).resolves.toEqual({
+			input: { down: true }, redacted: false,
+		})
 	})
 })

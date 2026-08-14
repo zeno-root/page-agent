@@ -15,7 +15,7 @@ export function initPageController() {
 	let intervalID: number | null = null
 	let stopped = false
 	const discordActionProofs = createDiscordActionProofRegistry()
-	const consumedConfirmationIds = new Set<string>()
+	const consumedConfirmationIds = createConfirmationReplayCache()
 
 	function stopContentRuntime() {
 		stopped = true
@@ -24,6 +24,8 @@ export function initPageController() {
 			intervalID = null
 		}
 		disposePageController()
+		discordActionProofs.clear()
+		consumedConfirmationIds.clear()
 	}
 
 	function disposePageController() {
@@ -219,7 +221,9 @@ export function initPageController() {
 async function describeDiscordAction(
 	pageController: { getBrowserState(): Promise<{ content?: string }> },
 	request: unknown,
-	issueProof: (element: Element, action: string, payload: unknown) => string
+	issueProof: (
+		element: Element, action: string, payload: unknown, targetSignature: string
+	) => string
 ): Promise<{ success: true; targetSummary: string; targetProof: string; adapterIntent: string | null; adapterRisk: string | null }> {
 	const action = typeof (request as any)?.action === 'string' ? (request as any).action : ''
 	const payload = (request as any)?.payload
@@ -249,8 +253,9 @@ async function describeDiscordAction(
 		? 'irreversible'
 		: null
 	let adapterIntent: string | null = null
-	if (!adapterRisk && /<a(?:\s|>)/.test(normalized)) adapterIntent = 'navigate'
-	else if (!adapterRisk && /\b(expand|collapse|show more|open thread)\b/.test(normalized)) {
+	if (!adapterRisk && isProvablyOrdinaryDiscordNavigation(targetElement)) adapterIntent = 'navigate'
+	else if (!adapterRisk && targetElement.hasAttribute('aria-expanded') &&
+		/\b(expand|collapse|show more|open thread)\b/.test(normalized)) {
 		adapterIntent = 'expand'
 	}
 	return {
@@ -258,7 +263,12 @@ async function describeDiscordAction(
 		targetSummary: stripControlCharacters(targetSummary).slice(0, 512),
 		adapterIntent,
 		adapterRisk,
-		targetProof: issueProof(targetElement, action, payload),
+		targetProof: issueProof(
+			targetElement,
+			action,
+			payload,
+			liveElementSignature(targetElement, targetSummary)
+		),
 	}
 }
 
@@ -270,7 +280,7 @@ async function executeDiscordConfirmedAction(
 	pageController: any,
 	request: unknown,
 	proofRegistry: ReturnType<typeof createDiscordActionProofRegistry>,
-	consumedConfirmationIds: Set<string>
+	consumedConfirmationIds: ReturnType<typeof createConfirmationReplayCache>
 ): Promise<unknown> {
 	if (!isExactConfirmedActionRequest(request)) throw confirmationContentError('PAGE_AGENT_CONFIRMATION_TARGET_CHANGED')
 	if (consumedConfirmationIds.has(request.confirmationId)) {
@@ -302,15 +312,17 @@ async function executeDiscordConfirmedAction(
 	return pageController[getMethodName(request.action)](...(request.payload || []))
 }
 
-function createDiscordActionProofRegistry() {
+export function createDiscordActionProofRegistry() {
 	const byElement = new WeakMap<Element, Map<string, string>>()
 	const byProof = new Map<string, {
-		canonical: string; expiresAt: number; elementProofs: Map<string, string>; key: string
+		actionPayloadCanonical: string; expiresAt: number; elementProofs: Map<string, string>;
+		key: string; timer: ReturnType<typeof setTimeout>
 	}>()
-	const canonical = (action: string, payload: unknown) => JSON.stringify([action, payload])
+	const canonical = (action: string, payload: unknown, targetSignature = '') =>
+		JSON.stringify([action, payload, targetSignature])
 	return {
-		issue: (element: Element, action: string, payload: unknown): string => {
-			const key = canonical(action, payload)
+		issue: (element: Element, action: string, payload: unknown, targetSignature: string): string => {
+			const key = canonical(action, payload, targetSignature)
 			let elementProofs = byElement.get(element)
 			if (!elementProofs) {
 				elementProofs = new Map()
@@ -320,33 +332,103 @@ function createDiscordActionProofRegistry() {
 			if (existing && (byProof.get(existing)?.expiresAt ?? 0) > Date.now()) return existing
 			const proof = crypto.randomUUID()
 			elementProofs.set(key, proof)
-			byProof.set(proof, {
-				canonical: key, expiresAt: Date.now() + 60_000, elementProofs, key,
-			})
-			setTimeout(() => {
+			const timer = setTimeout(() => {
 				const record = byProof.get(proof)
 				if (record && record.expiresAt <= Date.now()) {
 					record.elementProofs.delete(record.key)
 					byProof.delete(proof)
 				}
 			}, 60_000)
+			byProof.set(proof, {
+				actionPayloadCanonical: JSON.stringify([action, payload]),
+				expiresAt: Date.now() + 60_000, elementProofs, key, timer,
+			})
 			return proof
 		},
 		consume: (proof: string, action: string, payload: unknown): boolean => {
 			const record = byProof.get(proof)
 			byProof.delete(proof)
 			record?.elementProofs.delete(record.key)
+			if (record) clearTimeout(record.timer)
 			return Boolean(
 				record && record.expiresAt > Date.now() &&
-				constantTimeEqual(record.canonical, canonical(action, payload))
+					constantTimeEqual(record.actionPayloadCanonical, JSON.stringify([action, payload]))
 			)
 		},
 		revoke: (proof: string): boolean => {
 			const record = byProof.get(proof)
 			if (!record) return false
+			clearTimeout(record.timer)
 			record.elementProofs.delete(record.key)
 			byProof.delete(proof)
 			return true
+		},
+		clear: (): void => {
+			for (const record of byProof.values()) clearTimeout(record.timer)
+			byProof.clear()
+		},
+		size: () => byProof.size,
+	}
+}
+
+function liveElementSignature(element: Element, targetSummary: string): string {
+	return JSON.stringify([
+		targetSummary,
+		element.tagName.toLowerCase(),
+		element.getAttribute('role'),
+		element.getAttribute('name'),
+		element.textContent,
+		element.getAttribute('aria-label'),
+		element.getAttribute('title'),
+		element.getAttribute('alt'),
+		element.getAttribute('placeholder'),
+		element.getAttribute('type'),
+		element.getAttribute('href'),
+		element.isConnected,
+		element.getRootNode() === document,
+	])
+}
+
+function isProvablyOrdinaryDiscordNavigation(element: Element): boolean {
+	if (!(element instanceof HTMLAnchorElement)) return false
+	if (element.getAttribute('role') && element.getAttribute('role') !== 'link') return false
+	if (element.hasAttribute('download') || element.hasAttribute('onclick')) return false
+	if (element.matches('[data-page-agent-risk], [data-page-agent-action], [data-page-agent-intent]')) {
+		return false
+	}
+	const rawHref = element.getAttribute('href')
+	if (!rawHref) return false
+	try {
+		const href = new URL(rawHref, location.href)
+		return href.protocol === 'https:' &&
+			(href.hostname === 'discord.com' || href.hostname.endsWith('.discord.com'))
+	} catch {
+		return false
+	}
+}
+
+export function createConfirmationReplayCache(maxSize = 1_024, ttlMs = 60_000) {
+	const entries = new Map<string, ReturnType<typeof setTimeout>>()
+	return {
+		has: (id: string) => entries.has(id),
+		add: (id: string): void => {
+			const previous = entries.get(id)
+			if (previous) clearTimeout(previous)
+			entries.delete(id)
+			while (entries.size >= maxSize) {
+				const oldest = entries.entries().next().value as
+					[string, ReturnType<typeof setTimeout>] | undefined
+				if (!oldest) break
+				clearTimeout(oldest[1])
+				entries.delete(oldest[0])
+			}
+			const timer = setTimeout(() => entries.delete(id), ttlMs)
+			entries.set(id, timer)
+		},
+		size: () => entries.size,
+		clear: (): void => {
+			for (const timer of entries.values()) clearTimeout(timer)
+			entries.clear()
 		},
 	}
 }

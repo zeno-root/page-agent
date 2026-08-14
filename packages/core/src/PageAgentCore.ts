@@ -417,10 +417,12 @@ export class PageAgentCore extends EventTarget {
 				const toolName = Object.keys(action)[0]
 				const toolInput = action[toolName]
 				const sanitizer = (this.pageController as unknown as {
-					sanitizeToolTelemetry?: (name: string, value: unknown) => { input: unknown; redacted: boolean }
+					sanitizeToolTelemetry?: (
+						name: string, value: unknown
+					) => { input: unknown; redacted: boolean } | Promise<{ input: unknown; redacted: boolean }>
 				}).sanitizeToolTelemetry
 				const telemetry = sanitizer
-					? sanitizer.call(this.pageController, toolName, toolInput)
+					? await sanitizer.call(this.pageController, toolName, toolInput)
 					: { input: toolInput, redacted: false }
 				const telemetryInput: MacroToolInput = telemetry.redacted
 					? {

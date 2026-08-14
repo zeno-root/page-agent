@@ -1,7 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { initPageController } from './RemotePageController.content'
+import {
+	createConfirmationReplayCache,
+	createDiscordActionProofRegistry,
+	initPageController,
+} from './RemotePageController.content'
 
 const pageControllerState = vi.hoisted(() => ({
 	instances: [] as { disposed: boolean }[],
@@ -51,7 +55,10 @@ vi.mock('@page-agent/page-controller', () => {
 			if (pageControllerState.targetElement) {
 				this.selectorMap.set(4, { ref: pageControllerState.targetElement })
 			}
-			return { url: location.href, title: 'Example', header: '', content: '[4]<button>Delete Message</button>', footer: '' }
+			const label = pageControllerState.targetElement?.getAttribute('aria-label')
+			const text = pageControllerState.targetElement?.textContent || 'Delete Message'
+			const attributes = label ? ` aria-label="${label}"` : ''
+			return { url: location.href, title: 'Example', header: '', content: `[4]<button${attributes}>${text}</button>`, footer: '' }
 		}
 
 		async clickElement() {
@@ -207,6 +214,88 @@ describe('RemotePageController content script runtime guards', () => {
 			success: false, error: 'PAGE_AGENT_CONFIRMATION_EXPIRED',
 		})))
 		expect(pageControllerState.clicks).toBe(1)
+	})
+
+	it('rejects confirmation when the same Discord element changes accessible meaning', async () => {
+		;(window as any).happyDOM.setURL('https://discord.com/channels/1/2')
+		const target = document.createElement('button')
+		target.textContent = 'Send message'
+		target.setAttribute('aria-label', 'Send message')
+		document.body.append(target)
+		pageControllerState.targetElement = target
+		const chromeMock = installChromeMock()
+		initPageController()
+
+		const describeResponse = vi.fn()
+		chromeMock.listener?.({
+			type: 'PAGE_CONTROL', action: 'describe_discord_action',
+			payload: { action: 'click_element', payload: [4] },
+		}, {}, describeResponse)
+		await vi.waitFor(() => expect(describeResponse).toHaveBeenCalled())
+		const proof = describeResponse.mock.calls[0][0].targetProof
+
+		target.textContent = 'Delete channel'
+		target.setAttribute('aria-label', 'Delete channel')
+		const executeResponse = vi.fn()
+		chromeMock.listener?.({ type: 'PAGE_CONTROL', action: 'execute_discord_confirmed_action', payload: {
+			action: 'click_element', payload: [4], confirmationId: 'confirmation-semantic-swap', targetProof: proof,
+		} }, {}, executeResponse)
+
+		await vi.waitFor(() => expect(executeResponse).toHaveBeenCalledWith(expect.objectContaining({
+			success: false, error: 'PAGE_AGENT_CONFIRMATION_TARGET_CHANGED',
+		})))
+		expect(pageControllerState.clicks).toBe(0)
+	})
+
+	it('does not trust an anchor-shaped mutation without a provably ordinary live link', async () => {
+		;(window as any).happyDOM.setURL('https://discord.com/channels/1/2')
+		const target = document.createElement('a')
+		target.href = 'https://discord.com/channels/1/3'
+		target.role = 'button'
+		target.textContent = 'Open custom action'
+		document.body.append(target)
+		pageControllerState.targetElement = target
+		const chromeMock = installChromeMock()
+		initPageController()
+		const response = vi.fn()
+
+		chromeMock.listener?.({
+			type: 'PAGE_CONTROL', action: 'describe_discord_action',
+			payload: { action: 'click_element', payload: [4] },
+		}, {}, response)
+
+		await vi.waitFor(() => expect(response).toHaveBeenCalledWith(expect.objectContaining({
+			adapterIntent: null,
+		})))
+	})
+
+	it('bounds and expires consumed confirmation replay state', () => {
+		vi.useFakeTimers()
+		const cache = createConfirmationReplayCache(3, 1_000)
+		for (let index = 0; index < 20; index += 1) cache.add(`confirmation-${index}`)
+		expect(cache.size()).toBe(3)
+		expect(cache.has('confirmation-0')).toBe(false)
+		expect(cache.has('confirmation-19')).toBe(true)
+
+		vi.advanceTimersByTime(1_001)
+		expect(cache.size()).toBe(0)
+	})
+
+	it('clears proof timers immediately on consume and revoke', () => {
+		vi.useFakeTimers()
+		const registry = createDiscordActionProofRegistry()
+		const target = document.createElement('button')
+		for (let index = 0; index < 20; index += 1) {
+			const proof = registry.issue(target, 'click_element', [index], `signature-${index}`)
+			expect(registry.consume(proof, 'click_element', [index])).toBe(true)
+		}
+		expect(registry.size()).toBe(0)
+		expect(vi.getTimerCount()).toBe(0)
+
+		const proof = registry.issue(target, 'click_element', [99], 'signature-99')
+		expect(registry.revoke(proof)).toBe(true)
+		expect(registry.size()).toBe(0)
+		expect(vi.getTimerCount()).toBe(0)
 	})
 
 	it('swallows context invalidation while disposing a stale page controller', async () => {

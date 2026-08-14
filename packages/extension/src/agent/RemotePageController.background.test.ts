@@ -31,7 +31,7 @@ describe('handlePageControlMessage execute_javascript', () => {
 		delete (globalThis as any).chrome
 	})
 
-	it('executes JavaScript through chrome.scripting instead of content script eval', async () => {
+	it('routes JavaScript through the final content document instead of a racy background check', async () => {
 		const { scripting, tabs } = installChromeMock()
 
 		await expect(
@@ -40,19 +40,12 @@ describe('handlePageControlMessage execute_javascript', () => {
 				timeoutMs: 8_000,
 				maxLength: 4_000,
 			})
-		).resolves.toEqual({
-			success: true,
-			message: '✅ Executed JavaScript. Result: Example title',
-		})
+		).resolves.toEqual({ success: true, message: 'content response' })
 
-		expect(scripting.executeScript).toHaveBeenCalledWith(
-			expect.objectContaining({
-				target: { tabId: 9 },
-				world: 'MAIN',
-				args: ['return document.title'],
-			})
-		)
-		expect(tabs.sendMessage).not.toHaveBeenCalled()
+		expect(scripting.executeScript).not.toHaveBeenCalled()
+		expect(tabs.sendMessage).toHaveBeenCalledWith(9, expect.objectContaining({
+			action: 'execute_javascript',
+		}))
 	})
 
 	it('continues to proxy ordinary page control actions to the content script', async () => {
@@ -70,14 +63,15 @@ describe('handlePageControlMessage execute_javascript', () => {
 		})
 	})
 
-	it('rejects the legacy direct JavaScript path on Discord before scripting execution', async () => {
+	it('does not use a check-then-execute background path when the tab navigates', async () => {
 		const { scripting, tabs } = installChromeMock()
-		tabs.get.mockResolvedValueOnce({ url: 'https://discord.com/channels/1/2' })
-		await expect(dispatch('execute_javascript', { script: 'document.body.remove()' })).resolves.toEqual({
-			success: false,
-			message: 'PAGE_AGENT_CONFIRMATION_REQUIRED',
-			error: 'PAGE_AGENT_CONFIRMATION_REQUIRED',
+		tabs.sendMessage.mockResolvedValueOnce({
+			success: false, error: 'PAGE_AGENT_CONFIRMATION_REQUIRED',
 		})
+		await expect(dispatch('execute_javascript', { script: 'document.body.remove()' })).resolves.toEqual({
+			success: false, error: 'PAGE_AGENT_CONFIRMATION_REQUIRED',
+		})
+		expect(tabs.get).not.toHaveBeenCalled()
 		expect(scripting.executeScript).not.toHaveBeenCalled()
 	})
 

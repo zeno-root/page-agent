@@ -42,7 +42,6 @@ export class RemotePageController {
 		onConfirmationRequired: (confirmation: DiscordRiskConfirmation) => void
 		assertTargetCurrent?: () => Promise<void>
 	}
-	private lastKnownUrl = ''
 	private pendingContentProofs = new Map<string, { tabId: number; proofs: Set<string> }>()
 
 	constructor(
@@ -64,13 +63,19 @@ export class RemotePageController {
 	private async getCurrentUrl(): Promise<string> {
 		if (!this.currentTabId) return ''
 		const { url } = await this.tabsController.getTabInfo(this.currentTabId)
-		this.lastKnownUrl = url || ''
-		return this.lastKnownUrl
+		return url || ''
 	}
 
 	/** Core telemetry hook: never expose Discord mutation content to logs/history/activity. */
-	sanitizeToolTelemetry(toolName: string, input: unknown): { input: unknown; redacted: boolean } {
-		if (!isDiscordPageUrl(this.lastKnownUrl)) return { input, redacted: false }
+	async sanitizeToolTelemetry(
+		toolName: string,
+		input: unknown
+	): Promise<{ input: unknown; redacted: boolean }> {
+		const potentialMutations = new Set([
+			'click_element_by_index', 'input_text', 'press_key', 'select_dropdown_option',
+			'upload_file', 'execute_javascript',
+		])
+		if (!potentialMutations.has(toolName)) return { input, redacted: false }
 		if (toolName === 'input_text' || toolName === 'select_dropdown_option') {
 			const record = input && typeof input === 'object' ? input as Record<string, unknown> : {}
 			const text = typeof record.text === 'string' ? record.text : ''
@@ -87,7 +92,7 @@ export class RemotePageController {
 				redacted: true,
 			}
 		}
-		return { input, redacted: false }
+		return { input: '[redacted potential mutation input]', redacted: true }
 	}
 
 	revokePendingTask(taskId: string): void {
