@@ -214,7 +214,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function isBoundedSafeText(value: unknown): value is string | null {
 	return (
 		value === null ||
-		(typeof value === 'string' && value.length <= 256 && !/[\u0000-\u001f\u007f]/.test(value))
+		(typeof value === 'string' &&
+			value.length <= 256 &&
+			!/[\u0000-\u001f\u007f-\u009f]/.test(value))
 	)
 }
 

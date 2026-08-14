@@ -203,6 +203,9 @@ describe('scanDiscordTabs', () => {
 		['insecure avatar', { ...readyObservation, avatarUrl: 'http://cdn.discordapp.com/avatar.png' }],
 		['overlong identity', { ...readyObservation, username: 'x'.repeat(257) }],
 		['control characters', { ...readyObservation, channelName: 'launch\nroom' }],
+		['C1 display name', { ...readyObservation, displayName: 'Alice\u0085Visible' }],
+		['C1 guild name', { ...readyObservation, guildName: 'Product\u009fGuild' }],
+		['C1 channel name', { ...readyObservation, channelName: 'launch\u0080room' }],
 		[
 			'inconsistent channel path',
 			{ ...readyObservation, pageType: 'channel', safePath: '/app/direct-message' },
@@ -227,6 +230,47 @@ describe('scanDiscordTabs', () => {
 				safePath: '/unknown',
 				loginState: 'unknown',
 				scanStatus: 'unsupported',
+			}),
+		])
+	})
+
+	it('isolates a C1 username while preserving valid CJK and emoji in another tab', async () => {
+		const sendMessage = vi.fn((tabId: number) =>
+			Promise.resolve(
+				tabId === 64
+					? { ...readyObservation, username: 'alice\u0080user' }
+					: {
+							...readyObservation,
+							username: '创作者🌟',
+							displayName: '爱丽丝😀',
+							guildName: '产品研发',
+							channelName: '发布🚀',
+						}
+			)
+		)
+		const api = browserApi({
+			tabs: [
+				{ id: 64, windowId: 6, url: 'https://discord.com/channels/1/2' },
+				{ id: 65, windowId: 6, url: 'https://discord.com/channels/3/4' },
+			],
+			sendMessage,
+		})
+
+		await expect(scanDiscordTabs(api, 'all-windows')).resolves.toEqual([
+			expect.objectContaining({
+				tabId: 64,
+				pageType: 'unknown',
+				scanStatus: 'unsupported',
+				username: null,
+			}),
+			expect.objectContaining({
+				tabId: 65,
+				pageType: 'channel',
+				scanStatus: 'ready',
+				username: '创作者🌟',
+				displayName: '爱丽丝😀',
+				guildName: '产品研发',
+				channelName: '发布🚀',
 			}),
 		])
 	})
