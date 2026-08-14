@@ -10,6 +10,7 @@ import {
 	createDiscordBridgeContentMessageHandler,
 	isTrustedIndofunAigcOrigin,
 } from '@/agent/pageBridgeAuth'
+import { resolveActiveDiscordConfirmation } from '@/agent/discord/DiscordConfirmationGate'
 
 // import { DEMO_CONFIG } from '@/agent/constants'
 
@@ -111,6 +112,7 @@ function initializeDiscordPageBridge() {
 		windowRef: window,
 		sendRuntimeMessage: (message) => chrome.runtime.sendMessage(message),
 		postPageResponse: (message) => window.postMessage(message, targetOrigin),
+		resolveConfirmation: resolveActiveDiscordConfirmation,
 	})
 	window.addEventListener('message', (event) => {
 		void handler(event)
@@ -133,6 +135,16 @@ async function exposeAgentToPage() {
 	 * singleton MultiPageAgent to handle requests from the page
 	 */
 	let multiPageAgent: InstanceType<typeof MultiPageAgent> | null = null
+	let activeRequestId: number | null = null
+	window.addEventListener('page-agent-discord-confirmation-required', ((event: CustomEvent) => {
+		if (activeRequestId === null) return
+		window.postMessage({
+			channel: 'PAGE_AGENT_EXT_RESPONSE',
+			id: activeRequestId,
+			action: 'activity_event',
+			payload: { type: 'discord_confirmation_required', confirmation: event.detail },
+		}, targetOrigin)
+	}) as EventListener)
 
 	window.addEventListener('message', async (e) => {
 		if (e.source !== window) return
@@ -158,6 +170,7 @@ async function exposeAgentToPage() {
 					)
 					return
 				}
+				activeRequestId = id
 
 				try {
 					const { task, config } = payload
@@ -238,11 +251,13 @@ async function exposeAgentToPage() {
 					)
 				}
 
+				activeRequestId = null
 				break
 			}
 
 			case 'stop': {
 				multiPageAgent?.stop()
+				activeRequestId = null
 				break
 			}
 

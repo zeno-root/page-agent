@@ -114,18 +114,8 @@ export function createDiscordBridgeApi(
 		requestOptions.setTimeout ?? ((callback, delay) => globalThis.setTimeout(callback, delay))
 	const clearRequestTimeout =
 		requestOptions.clearTimeout ?? ((id) => globalThis.clearTimeout(id as ReturnType<typeof setTimeout>))
-	const unsupported = (capability: 'discordConfirmV1') => {
-		const error = new Error(`${capability} is not available in this extension version`) as Error & {
-			code: string
-			capability: string
-		}
-		error.code = 'PAGE_AGENT_DISCORD_CAPABILITY_UNSUPPORTED'
-		error.capability = capability
-		return Promise.reject(error)
-	}
-
 	return Object.freeze({
-		capabilities: Object.freeze(['discordScanV1', 'discordTargetV1'] as const),
+		capabilities: Object.freeze(['discordScanV1', 'discordTargetV1', 'discordConfirmV1'] as const),
 		scanDiscordTabs(input: DiscordScanInput) {
 			const payload = validateScanInput(input)
 			if (!payload) return Promise.reject(new TypeError('Invalid Discord scan request'))
@@ -162,13 +152,19 @@ export function createDiscordBridgeApi(
 			if (!validateConfirmationInput(input)) {
 				return Promise.reject(new TypeError('Invalid Discord confirmation request'))
 			}
-			return unsupported('discordConfirmV1')
+			return requestDiscordOperation(
+				windowRef, targetOrigin, nextId(), 'DISCORD_CONFIRM_V1', input,
+				isConfirmedResponse, { requestTimeoutMs, setTimeout: setRequestTimeout, clearTimeout: clearRequestTimeout }
+			)
 		},
 		rejectDiscordAction(input: DiscordConfirmationInput) {
 			if (!validateConfirmationInput(input)) {
 				return Promise.reject(new TypeError('Invalid Discord confirmation request'))
 			}
-			return unsupported('discordConfirmV1')
+			return requestDiscordOperation(
+				windowRef, targetOrigin, nextId(), 'DISCORD_REJECT_V1', input,
+				isRejectedResponse, { requestTimeoutMs, setTimeout: setRequestTimeout, clearTimeout: clearRequestTimeout }
+			)
 		},
 	})
 }
@@ -179,12 +175,14 @@ export function createDiscordBridgeContentMessageHandler({
 	windowRef,
 	sendRuntimeMessage,
 	postPageResponse,
+	resolveConfirmation,
 }: {
 	href: string
 	origin: string
 	windowRef: unknown
 	sendRuntimeMessage: (message: unknown) => Promise<unknown>
 	postPageResponse: (message: unknown) => void
+	resolveConfirmation?: (input: { confirmationId: string; decision: 'approve' | 'reject' }) => void
 }) {
 	const trustedPage = isTrustedIndofunAigcOrigin(href) && origin === trustedOrigin(href)
 	return async (event: DiscordBridgeMessageEvent): Promise<void> => {
@@ -193,16 +191,27 @@ export function createDiscordBridgeContentMessageHandler({
 		if (!request) return
 
 		if (request.action === 'DISCORD_CONFIRM_V1' || request.action === 'DISCORD_REJECT_V1') {
-			const validFutureRequest = validateFutureRequest(request.action, request.payload)
-			postPageResponse(
-				bridgeErrorResponse(
-					request.id,
-					request.action,
-					validFutureRequest
-						? 'PAGE_AGENT_DISCORD_CAPABILITY_UNSUPPORTED'
-						: 'DISCORD_BRIDGE_INVALID_REQUEST'
-				)
-			)
+			if (!validateFutureRequest(request.action, request.payload) || !resolveConfirmation) {
+				postPageResponse(bridgeErrorResponse(request.id, request.action,
+					resolveConfirmation ? 'DISCORD_BRIDGE_INVALID_REQUEST' : 'PAGE_AGENT_CONFIRMATION_EXPIRED'))
+				return
+			}
+			try {
+				resolveConfirmation({
+					confirmationId: (request.payload as DiscordConfirmationInput).confirmationId,
+					decision: request.action === 'DISCORD_CONFIRM_V1' ? 'approve' : 'reject',
+				})
+				postPageResponse({
+					channel: 'PAGE_AGENT_EXT_RESPONSE', id: request.id,
+					action: `${request.action}_RESULT`,
+					payload: request.action === 'DISCORD_CONFIRM_V1'
+						? { confirmed: true }
+						: { rejected: true },
+				})
+			} catch (error) {
+				postPageResponse(bridgeErrorResponse(request.id, request.action,
+					typeof (error as any)?.code === 'string' ? (error as any).code : 'PAGE_AGENT_CONFIRMATION_EXPIRED'))
+			}
 			return
 		}
 
@@ -242,7 +251,7 @@ export function createDiscordBridgeContentMessageHandler({
 					postPageResponse(bridgeErrorResponse(request.id, request.action, 'DISCORD_BRIDGE_INVALID_RESPONSE'))
 					return
 				}
-				if (response.success !== true) {
+				if (!response.success) {
 					postPageResponse(bridgeErrorResponse(request.id, request.action, response.error))
 					return
 				}
@@ -261,7 +270,7 @@ export function createDiscordBridgeContentMessageHandler({
 				)
 				return
 			}
-			if (response.success !== true) {
+			if (!response.success) {
 				postPageResponse(bridgeErrorResponse(request.id, request.action, response.error))
 				return
 			}
@@ -281,7 +290,8 @@ function requestDiscordOperation(
 	windowRef: DiscordBridgeWindow,
 	targetOrigin: string,
 	id: number,
-	action: 'DISCORD_SNAPSHOT_V1' | 'DISCORD_TARGET_V1' | 'DISCORD_TARGET_CLEAR_V1',
+	action: 'DISCORD_SNAPSHOT_V1' | 'DISCORD_TARGET_V1' | 'DISCORD_TARGET_CLEAR_V1' |
+		'DISCORD_CONFIRM_V1' | 'DISCORD_REJECT_V1',
 	payload: unknown,
 	validatePayload: (value: unknown) => boolean,
 	requestOptions: Required<DiscordBridgeRequestOptions>
@@ -492,6 +502,14 @@ function isClearedResponse(value: unknown): boolean {
 	return isRecord(value) && sameKeys(Object.keys(value), ['cleared']) && value.cleared === true
 }
 
+function isConfirmedResponse(value: unknown): boolean {
+	return isRecord(value) && sameKeys(Object.keys(value), ['confirmed']) && value.confirmed === true
+}
+
+function isRejectedResponse(value: unknown): boolean {
+	return isRecord(value) && sameKeys(Object.keys(value), ['rejected']) && value.rejected === true
+}
+
 function isValidRuntimeSnapshotResponse(
 	value: unknown
 ): value is { success: true; snapshot: unknown } | { success: false; error: string } {
@@ -583,8 +601,15 @@ function isNullableSafeText(value: unknown): boolean {
 		value === null ||
 		(typeof value === 'string' &&
 			value.length <= 256 &&
-			!/[\u0000-\u001f\u007f-\u009f]/.test(value))
+			!hasControlCharacters(value))
 	)
+}
+
+function hasControlCharacters(value: string): boolean {
+	return Array.from(value).some((character) => {
+		const code = character.charCodeAt(0)
+		return code <= 31 || (code >= 127 && code <= 159)
+	})
 }
 
 function isNullableSafeUrl(value: unknown): boolean {

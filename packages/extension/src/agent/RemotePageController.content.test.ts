@@ -124,6 +124,23 @@ describe('RemotePageController content script runtime guards', () => {
 		})
 	})
 
+	it('describes the exact indexed Discord target before a mutation is classified', async () => {
+		const chromeMock = installChromeMock()
+		initPageController()
+		const sendResponse = vi.fn()
+		chromeMock.listener?.({
+			type: 'PAGE_CONTROL',
+			action: 'describe_discord_action',
+			payload: { action: 'click_element', payload: [4] },
+		}, {}, sendResponse)
+		await vi.waitFor(() => {
+			expect(sendResponse).toHaveBeenCalledWith(expect.objectContaining({
+				success: true,
+				targetSummary: 'click_element element 4',
+			}))
+		})
+	})
+
 	it('swallows context invalidation while disposing a stale page controller', async () => {
 		vi.useFakeTimers()
 		const chromeMock = installChromeMock()

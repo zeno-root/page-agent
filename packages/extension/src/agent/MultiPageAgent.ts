@@ -6,6 +6,11 @@ import { TabsController } from './TabsController'
 import { withExtensionBackgroundFetch } from './backgroundFetch'
 import SYSTEM_PROMPT from './system_prompt.md?raw'
 import { createTabTools } from './tabTools'
+import {
+	activateDiscordConfirmationGate,
+	DiscordConfirmationGate,
+	type DiscordRiskConfirmation,
+} from './discord/DiscordConfirmationGate'
 
 /** Detect user language from browser settings */
 function detectLanguage(): 'en-US' | 'zh-CN' {
@@ -124,8 +129,26 @@ export class MultiPageAgent extends PageAgentCore {
 	constructor(config: MultiPageAgentConfig) {
 		// multi page controller
 		const tabsController = new TabsController()
+		const confirmationGate = Number.isInteger(config.targetTabId)
+			? new DiscordConfirmationGate()
+			: null
+		let activeTaskId = ''
+		let deactivateConfirmationGate: (() => void) | null = null
 		const pageController = new RemotePageController(tabsController, {
 			getSelectedUploadFile: config.getSelectedUploadFile,
+			discordConfirmation: confirmationGate && Number.isInteger(config.targetTabId)
+				? {
+					gate: confirmationGate,
+					getTaskContext: () => activeTaskId ? {
+						taskId: activeTaskId,
+						connectionId: typeof config.discordConnectionId === 'string'
+							? config.discordConnectionId
+							: null,
+						tabId: Number(config.targetTabId),
+					} : null,
+					onConfirmationRequired: emitDiscordConfirmationRequired,
+				}
+				: undefined,
 		})
 		const customTools = createTabTools(tabsController)
 		const targetBinding = Number.isInteger(config.targetTabId)
@@ -168,6 +191,8 @@ export class MultiPageAgent extends PageAgentCore {
 			customSystemPrompt: systemPrompt,
 
 			onBeforeTask: async (agent) => {
+				activeTaskId = agent.taskId
+				if (confirmationGate) deactivateConfirmationGate = activateDiscordConfirmationGate(confirmationGate)
 				await targetBinding?.freeze()
 				await tabsController.init(agent.task, {
 					includeInitialTab,
@@ -193,7 +218,16 @@ export class MultiPageAgent extends PageAgentCore {
 				await tabsController.waitUntilTabLoaded(tabsController.currentTabId!)
 			},
 
+			onAfterTask: async (agent) => {
+				confirmationGate?.revokeTask(agent.taskId)
+				activeTaskId = ''
+			},
+
 			onDispose: () => {
+				if (activeTaskId) confirmationGate?.revokeTask(activeTaskId)
+				activeTaskId = ''
+				deactivateConfirmationGate?.()
+				deactivateConfirmationGate = null
 				if (heartBeatInterval) {
 					clearInterval(heartBeatInterval)
 					heartBeatInterval = null
@@ -217,6 +251,16 @@ export class MultiPageAgent extends PageAgentCore {
 			}
 
 			chrome.storage.local.set({ isAgentRunning: running }).catch(console.error)
+			if (!running && activeTaskId) {
+				confirmationGate?.revokeTask(activeTaskId)
+				activeTaskId = ''
+			}
 		})
 	}
+}
+
+export const DISCORD_CONFIRMATION_REQUIRED_EVENT = 'page-agent-discord-confirmation-required'
+
+function emitDiscordConfirmationRequired(confirmation: DiscordRiskConfirmation): void {
+	window.dispatchEvent(new CustomEvent(DISCORD_CONFIRMATION_REQUIRED_EVENT, { detail: confirmation }))
 }

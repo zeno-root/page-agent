@@ -25,7 +25,7 @@ const SCAN_RESULT = {
 
 function createWindowHarness() {
 	const listeners = new Set<(event: unknown) => void>()
-	const posts: Array<{ message: unknown; targetOrigin: string }> = []
+	const posts: { message: unknown; targetOrigin: string }[] = []
 	const windowRef = {
 		addEventListener(type: string, listener: (event: unknown) => void) {
 			expect(type).toBe('message')
@@ -119,22 +119,47 @@ describe('Discord page bridge', () => {
 		expect(clearedTimeouts).toBe(1)
 	})
 
-	it('declares scan and target only while confirmation remains unsupported', async () => {
+	it('declares confirmation only when confirm and reject correlate through the trusted bridge', async () => {
 		const harness = createWindowHarness()
-		const api = createDiscordBridgeApi(harness.windowRef, 'https://indofun.ai', () => 1)
+		let nextId = 1
+		const api = createDiscordBridgeApi(harness.windowRef, 'https://indofun.ai', () => nextId++)
 
 		expect(api.capabilities).toContain('discordScanV1')
 		expect(api.capabilities).toContain('discordTargetV1')
-		expect(api.capabilities).not.toContain('discordConfirmV1')
-		for (const operation of [
-			() => api.confirmDiscordAction({ confirmationId: 'confirmation-1' }),
-			() => api.rejectDiscordAction({ confirmationId: 'confirmation-1' }),
-		]) {
-			await expect(operation()).rejects.toMatchObject({
-				code: 'PAGE_AGENT_DISCORD_CAPABILITY_UNSUPPORTED',
-			})
-		}
-		expect(harness.posts).toEqual([])
+		expect(api.capabilities).toContain('discordConfirmV1')
+		const confirm = api.confirmDiscordAction({ confirmationId: 'confirmation-1' })
+		harness.emit({ source: harness.windowRef, origin: 'https://indofun.ai', data: {
+			channel: 'PAGE_AGENT_EXT_RESPONSE', id: 1, action: 'DISCORD_CONFIRM_V1_RESULT',
+			payload: { confirmed: true },
+		} })
+		await expect(confirm).resolves.toEqual({ confirmed: true })
+		const reject = api.rejectDiscordAction({ confirmationId: 'confirmation-2' })
+		harness.emit({ source: harness.windowRef, origin: 'https://indofun.ai', data: {
+			channel: 'PAGE_AGENT_EXT_RESPONSE', id: 2, action: 'DISCORD_REJECT_V1_RESULT',
+			payload: { rejected: true },
+		} })
+		await expect(reject).resolves.toEqual({ rejected: true })
+	})
+
+	it('resolves confirmations only for an exact trusted page request', async () => {
+		const windowRef = {}
+		const decisions: unknown[] = []
+		const pageResponses: unknown[] = []
+		const handler = createDiscordBridgeContentMessageHandler({
+			href: 'https://indofun.ai/page-agent', origin: 'https://indofun.ai', windowRef,
+			sendRuntimeMessage: async () => ({ success: true, tabs: [] }),
+			resolveConfirmation: (decision) => decisions.push(decision),
+			postPageResponse: (message) => pageResponses.push(message),
+		})
+		await handler({ source: windowRef, origin: 'https://indofun.ai', data: {
+			channel: 'PAGE_AGENT_EXT_REQUEST', id: 50, action: 'DISCORD_CONFIRM_V1',
+			payload: { confirmationId: 'confirmation-1' },
+		} })
+		expect(decisions).toEqual([{ confirmationId: 'confirmation-1', decision: 'approve' }])
+		expect(pageResponses).toEqual([{
+			channel: 'PAGE_AGENT_EXT_RESPONSE', id: 50, action: 'DISCORD_CONFIRM_V1_RESULT',
+			payload: { confirmed: true },
+		}])
 	})
 
 	it('correlates snapshot, select, and clear through the existing page bridge', async () => {

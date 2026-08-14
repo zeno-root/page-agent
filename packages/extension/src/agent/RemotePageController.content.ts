@@ -149,6 +149,11 @@ export function initPageController() {
 			const pc = getPC() as any
 
 			switch (action) {
+				case 'describe_discord_action':
+					describeDiscordAction(pc, payload)
+						.then((result) => sendResponse(result))
+						.catch((error: unknown) => handleContentError(error, sendResponse, stopContentRuntime))
+					break
 				case 'get_last_update_time':
 				case 'get_browser_state':
 				case 'update_tree':
@@ -191,6 +196,53 @@ export function initPageController() {
 
 		return true
 	})
+}
+
+async function describeDiscordAction(
+	pageController: { getBrowserState(): Promise<{ content?: string }> },
+	request: unknown
+): Promise<{ success: true; targetSummary: string; adapterIntent: string | null; adapterRisk: string | null }> {
+	const action = typeof (request as any)?.action === 'string' ? (request as any).action : ''
+	const payload = (request as any)?.payload
+	let targetSummary = action
+	if (['click_element', 'input_text', 'select_option', 'upload_file'].includes(action)) {
+		const index = Number(payload?.[0])
+		const state = await pageController.getBrowserState()
+		const line = (state.content ?? '')
+			.split('\n')
+			.find((candidate) => new RegExp(`^\\*?\\[${index}\\](?:<|\\s|$)`).test(candidate.trim()))
+		targetSummary = line?.trim() || `${action} element ${Number.isSafeInteger(index) ? index : 'unknown'}`
+	} else if (action === 'press_key') {
+		const active = document.activeElement
+		if (active instanceof HTMLElement) {
+			targetSummary = [
+				active.getAttribute('aria-label'), active.getAttribute('placeholder'),
+				active.getAttribute('role'), active.textContent,
+			].find((value) => typeof value === 'string' && value.trim())?.trim() || action
+		}
+	}
+	const normalized = targetSummary.toLowerCase()
+	const adapterRisk = /data-page-agent-(?:risk|action)=["']?irreversible/.test(normalized)
+		? 'irreversible'
+		: null
+	let adapterIntent: string | null = null
+	if (!adapterRisk && /<a(?:\s|>)/.test(normalized)) adapterIntent = 'navigate'
+	else if (!adapterRisk && /\b(expand|collapse|show more|open thread)\b/.test(normalized)) {
+		adapterIntent = 'expand'
+	}
+	return {
+		success: true,
+		targetSummary: stripControlCharacters(targetSummary).slice(0, 512),
+		adapterIntent,
+		adapterRisk,
+	}
+}
+
+function stripControlCharacters(value: string): string {
+	return Array.from(value, (character) => {
+		const code = character.charCodeAt(0)
+		return code <= 31 || (code >= 127 && code <= 159) ? ' ' : character
+	}).join('')
 }
 
 function getChromeRuntime(): typeof chrome.runtime | null {

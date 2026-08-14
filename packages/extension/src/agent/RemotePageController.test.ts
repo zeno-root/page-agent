@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { RemotePageController } from './RemotePageController'
+import { DiscordConfirmationGate } from './discord/DiscordConfirmationGate'
 
 function installChromeMock() {
-	const sendMessage = vi.fn(async () => ({
+	const sendMessage = vi.fn(async (_message?: any): Promise<any> => ({
 		success: true,
 		message: '✅ Executed JavaScript. Result: Example',
 	}))
@@ -131,5 +132,58 @@ describe('RemotePageController executeJavascript', () => {
 		expect(result.success).toBe(false)
 		expect(result.message).toContain('No upload file selected')
 		expect(sendMessage).not.toHaveBeenCalled()
+	})
+
+	it('blocks a Discord mutation, emits a transient confirmation, then executes exactly once', async () => {
+		const { sendMessage } = installChromeMock()
+		sendMessage.mockImplementation(async (message: any) =>
+			message.action === 'describe_discord_action'
+				? { success: true, targetSummary: 'Message #general', adapterIntent: null }
+				: { success: true, message: 'typed' }
+		)
+		const gate = new DiscordConfirmationGate({ createId: () => 'confirmation-1' })
+		const confirmations: unknown[] = []
+		const controller = new RemotePageController(createTabsController('https://discord.com/channels/1/2'), {
+			discordConfirmation: {
+				gate,
+				getTaskContext: () => ({ taskId: 'task-1', connectionId: 'connection-1', tabId: 9 }),
+				onConfirmationRequired: (confirmation) => confirmations.push(confirmation),
+			},
+		})
+
+		await expect(controller.inputText(4, 'hello')).resolves.toMatchObject({
+			success: false, code: 'PAGE_AGENT_CONFIRMATION_REQUIRED', confirmationId: 'confirmation-1',
+		})
+		expect(confirmations).toHaveLength(1)
+		expect(sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'input_text' }))
+
+		gate.resolve({ confirmationId: 'confirmation-1', decision: 'approve' })
+		await expect(controller.inputText(4, 'hello')).resolves.toEqual({
+			success: true,
+			message: '✅ Entered confirmed text into the selected Discord target.',
+		})
+		expect(sendMessage).toHaveBeenCalledTimes(3)
+		await expect(controller.inputText(4, 'hello')).resolves.toMatchObject({
+			success: false, code: 'PAGE_AGENT_CONFIRMATION_EXPIRED',
+		})
+	})
+
+	it('keeps safe Discord reads unblocked and fails closed for script execution', async () => {
+		const { sendMessage } = installChromeMock()
+		const gate = new DiscordConfirmationGate({ createId: () => 'confirmation-1' })
+		const controller = new RemotePageController(createTabsController('https://discord.com/channels/1/2'), {
+			discordConfirmation: {
+				gate,
+				getTaskContext: () => ({ taskId: 'task-1', connectionId: null, tabId: 9 }),
+				onConfirmationRequired: vi.fn(),
+			},
+		})
+
+		await controller.scroll({ down: true, numPages: 1 })
+		expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ action: 'scroll' }))
+		await expect(controller.executeJavascript('document.body.remove()')).resolves.toMatchObject({
+			success: false, code: 'PAGE_AGENT_CONFIRMATION_REQUIRED',
+		})
+		expect(sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'execute_javascript' }))
 	})
 })

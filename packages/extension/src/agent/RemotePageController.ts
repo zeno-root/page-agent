@@ -1,6 +1,12 @@
 import type { BrowserState, UploadFilePayload } from '@page-agent/page-controller'
 
 import type { TabsController } from './TabsController'
+import { classifyDiscordAction } from './discord/DiscordActionClassifier'
+import type {
+	DiscordConfirmationGate,
+	DiscordRiskConfirmation,
+	DiscordRiskyActionInput,
+} from './discord/DiscordConfirmationGate'
 import {
 	EXECUTE_JAVASCRIPT_MAX_RESULT_LENGTH,
 	EXECUTE_JAVASCRIPT_TIMEOUT_MS,
@@ -30,13 +36,22 @@ function sendMessage(message: {
 export class RemotePageController {
 	tabsController: TabsController
 	private getSelectedUploadFile?: () => UploadFilePayload | null
+	private discordConfirmation?: {
+		gate: DiscordConfirmationGate
+		getTaskContext: () => { taskId: string; connectionId: string | null; tabId: number } | null
+		onConfirmationRequired: (confirmation: DiscordRiskConfirmation) => void
+	}
 
 	constructor(
 		tabsController: TabsController,
-		options: { getSelectedUploadFile?: () => UploadFilePayload | null } = {}
+		options: {
+			getSelectedUploadFile?: () => UploadFilePayload | null
+			discordConfirmation?: RemotePageController['discordConfirmation']
+		} = {}
 	) {
 		this.tabsController = tabsController
 		this.getSelectedUploadFile = options.getSelectedUploadFile
+		this.discordConfirmation = options.discordConfirmation
 	}
 
 	get currentTabId(): number | null {
@@ -201,18 +216,126 @@ export class RemotePageController {
 			}
 		}
 
-		return sendMessage({
+		const confirmationFailure = await this.guardDiscordMutation(action, payload)
+		if (confirmationFailure) return confirmationFailure
+
+		const result = await sendMessage({
 			type: 'PAGE_CONTROL',
 			action: action,
 			targetTabId: this.currentTabId!,
 			payload,
 		})
+		if (action === 'input_text' && this.discordConfirmation) {
+			return result?.success === true
+				? { success: true, message: '✅ Entered confirmed text into the selected Discord target.' }
+				: result
+		}
+		return result
+	}
+
+	private async guardDiscordMutation(action: string, payload: any): Promise<DomActionReturn | null> {
+		const confirmation = this.discordConfirmation
+		const context = confirmation?.getTaskContext()
+		if (!confirmation || !context || context.tabId !== this.currentTabId) return null
+		if (classifyDiscordAction({
+			action,
+			key: action === 'press_key' ? String(payload?.[0] ?? '') : undefined,
+		}) === 'safe') return null
+		const description = await sendMessage({
+			type: 'PAGE_CONTROL', action: 'describe_discord_action', targetTabId: context.tabId,
+			payload: { action, payload },
+		})
+		if (!description || description.success !== true) {
+			return confirmationFailure('PAGE_AGENT_CONFIRMATION_TARGET_CHANGED')
+		}
+		const actionType = classifyDiscordAction({
+			action,
+			target: description.targetSummary,
+			content: actionContent(action, payload).content,
+			key: action === 'press_key' ? String(payload?.[0] ?? '') : undefined,
+			adapterIntent: description.adapterIntent ?? undefined,
+			adapterRisk: description.adapterRisk ?? undefined,
+		})
+		if (actionType === 'safe') return null
+		const content = actionContent(action, payload)
+		const risky: DiscordRiskyActionInput = {
+			taskId: context.taskId,
+			connectionId: context.connectionId,
+			tabId: context.tabId,
+			actionType,
+			targetSummary: boundedSummary(description.targetSummary, `${action} target`),
+			contentSummary: content.summary,
+			content: content.display,
+			bindingValue: content.binding,
+		}
+		try {
+			confirmation.gate.consume(risky)
+			return null
+		} catch (error) {
+			const code = errorCode(error)
+			if (code === 'PAGE_AGENT_CONFIRMATION_REQUIRED') {
+				try {
+					const pending = confirmation.gate.prepare(risky)
+					confirmation.onConfirmationRequired(pending)
+					return confirmationFailure(code, pending.confirmationId)
+				} catch (prepareError) {
+					return confirmationFailure(errorCode(prepareError))
+				}
+			}
+			return confirmationFailure(code)
+		}
 	}
 }
 
 interface DomActionReturn {
 	success: boolean
 	message: string
+	code?: string
+	confirmationId?: string
+}
+
+function confirmationFailure(code: string, confirmationId?: string): DomActionReturn {
+	return { success: false, message: code, code, ...(confirmationId ? { confirmationId } : {}) }
+}
+
+function errorCode(error: unknown): string {
+	return typeof (error as { code?: unknown })?.code === 'string'
+		? (error as { code: string }).code
+		: 'PAGE_AGENT_CONFIRMATION_EXPIRED'
+}
+
+function boundedSummary(value: unknown, fallback: string): string {
+	if (typeof value !== 'string') return fallback
+	const normalized = stripControlCharacters(value).trim()
+	return normalized.slice(0, 512) || fallback
+}
+
+function stripControlCharacters(value: string): string {
+	return Array.from(value, (character) => {
+		const code = character.charCodeAt(0)
+		return code <= 31 || (code >= 127 && code <= 159) ? ' ' : character
+	}).join('')
+}
+
+function actionContent(action: string, payload: any): {
+	content: string | undefined; display: string | null; summary: string | null; binding: string
+} {
+	if (action === 'input_text') {
+		const text = String(payload?.[1] ?? '')
+		return { content: text, display: text, summary: `${text.length} characters`, binding: text }
+	}
+	if (action === 'upload_file') {
+		const file = payload?.[1] ?? {}
+		const name = boundedSummary(file.name, 'selected file')
+		const summary = `${name} (${Number.isFinite(file.size) ? file.size : 'unknown'} bytes)`
+		return { content: name, display: name, summary, binding: JSON.stringify(file) }
+	}
+	if (action === 'execute_javascript') {
+		const script = String(payload?.script ?? '')
+		return { content: undefined, display: null, summary: `${script.length} character script`, binding: script }
+	}
+	const value = Array.isArray(payload) && payload.length > 1 ? String(payload[1]) : ''
+	return { content: value || undefined, display: value || null, summary: value ? `${value.length} characters` : null, binding: JSON.stringify(payload ?? null) }
 }
 
 /**
