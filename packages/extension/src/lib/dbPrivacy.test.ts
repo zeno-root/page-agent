@@ -54,4 +54,22 @@ describe('session persistence privacy', () => {
 		expect(ordinary.task).toBe('open example')
 		expect(ordinary.requiresReentry).toBe(false)
 	})
+
+	it('allowlists sensitive records and redacts unknown future event shapes', () => {
+		const body = 'future private body'
+		const record = sanitizeSessionRecord({
+			id: 'future-sensitive', task: body, sensitive: true,
+			history: [{ type: 'future_event', content: body, nested: { body } }] as any,
+			status: 'completed', createdAt: 3,
+			futureTopLevelBody: body,
+		} as any)
+
+		expect(Object.keys(record).sort()).toEqual([
+			'createdAt', 'history', 'id', 'requiresReentry', 'sensitive', 'status', 'task',
+		])
+		expect(record.history).toEqual([{
+			type: 'error', message: '[sensitive Discord session content not persisted]',
+		}])
+		expect(JSON.stringify(record)).not.toContain(body)
+	})
 })

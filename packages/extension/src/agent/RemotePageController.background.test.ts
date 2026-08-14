@@ -112,10 +112,24 @@ describe('handlePageControlMessage execute_javascript', () => {
 		})
 
 		const approvalResponse = vi.fn()
+		const subframeResponse = vi.fn()
 		handleDiscordConfirmationAuthorizationMessage({
 			type: 'DISCORD_CONFIRMATION_APPROVED_V1', confirmationId: 'approved-1',
 			authorizationToken: 'approval-token-1', tabId: 9,
-		}, { url: 'https://indofun.ai/aigc' } as chrome.runtime.MessageSender, approvalResponse)
+		}, {
+			url: 'https://indofun.ai/embedded', frameId: 1,
+			tab: { id: 12, url: 'https://indofun.ai/aigc' },
+		} as chrome.runtime.MessageSender, subframeResponse)
+		expect(subframeResponse).toHaveBeenCalledWith({
+			success: false, error: 'PAGE_AGENT_CONFIRMATION_EXPIRED',
+		})
+		handleDiscordConfirmationAuthorizationMessage({
+			type: 'DISCORD_CONFIRMATION_APPROVED_V1', confirmationId: 'approved-1',
+			authorizationToken: 'approval-token-1', tabId: 9,
+		}, {
+			url: 'https://indofun.ai/aigc', frameId: 0,
+			tab: { id: 12, url: 'https://indofun.ai/aigc' },
+		} as chrome.runtime.MessageSender, approvalResponse)
 		expect(approvalResponse).toHaveBeenCalledWith({ success: true })
 
 		await expect(dispatch('execute_discord_confirmed_action', payload)).resolves.toEqual({

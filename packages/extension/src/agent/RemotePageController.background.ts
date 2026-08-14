@@ -21,9 +21,8 @@ export function handleDiscordConfirmationAuthorizationMessage(
 ): true | undefined {
 	if (!message || typeof message !== 'object' ||
 		(message as any).type !== 'DISCORD_CONFIRMATION_APPROVED_V1') return
-	const senderHref = sender.tab?.url ?? sender.url
 	const record = message as Record<string, unknown>
-	if (!senderHref || !isTrustedIndofunAigcOrigin(senderHref) ||
+	if (!isTrustedApprovalSender(sender) ||
 		Object.keys(record).sort().join('\n') !== [
 			'authorizationToken', 'confirmationId', 'tabId', 'type',
 		].join('\n') || typeof record.confirmationId !== 'string' ||
@@ -49,6 +48,18 @@ export function handleDiscordConfirmationAuthorizationMessage(
 	})
 	sendResponse({ success: true })
 	return true
+}
+
+function isTrustedApprovalSender(sender: chrome.runtime.MessageSender): boolean {
+	if (!sender.tab?.id || sender.frameId !== 0 || !sender.url || !sender.tab.url) return false
+	if (!isTrustedIndofunAigcOrigin(sender.url) || !isTrustedIndofunAigcOrigin(sender.tab.url)) {
+		return false
+	}
+	try {
+		return new URL(sender.url).origin === new URL(sender.tab.url).origin
+	} catch {
+		return false
+	}
 }
 
 export function handlePageControlMessage(

@@ -28,9 +28,11 @@ export function sanitizeSessionRecord(record: LegacySessionRecord): SessionRecor
 		return { ...record, sensitive: false, requiresReentry: false }
 	}
 	return {
-		...record,
+		id: record.id,
 		task: PERSISTED_TASK_REDACTION,
 		history: sanitizeSensitiveHistory(record.history),
+		status: record.status,
+		createdAt: record.createdAt,
 		sensitive: true,
 		requiresReentry: true,
 	}
@@ -70,7 +72,8 @@ function sanitizeSensitiveHistory(history: HistoricalEvent[]): HistoricalEvent[]
 		if (event.type === 'error') {
 			return { type: 'error', message: PERSISTED_HISTORY_REDACTION }
 		}
-		return event
+		if (event.type === 'user_takeover') return { type: 'user_takeover' }
+		return { type: 'error', message: PERSISTED_HISTORY_REDACTION }
 	})
 }
 
