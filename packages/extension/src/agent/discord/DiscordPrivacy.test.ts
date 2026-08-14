@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import ts from 'typescript'
 
 import { buildPageAgentExecuteConfig } from '../pageBridgeAuth'
 import { DiscordConfirmationGate, type DiscordRiskyActionInput } from './DiscordConfirmationGate'
@@ -70,11 +71,9 @@ describe('Discord privacy integration', () => {
 	it('approve, reject and timeout keep full content ephemeral and out of console, logger and storage', async () => {
 		vi.useFakeTimers()
 		const consoleWrites: unknown[] = []
-		const storageWrites: unknown[] = []
 		for (const method of ['log', 'info', 'warn', 'error'] as const) {
 			vi.spyOn(console, method).mockImplementation((...values) => { consoleWrites.push(values) })
 		}
-		const storage = { set: vi.fn(async (value: unknown) => { storageWrites.push(value) }) }
 
 		const approved = new DiscordConfirmationGate({ createId: () => 'approve' })
 		approved.prepare(riskyAction())
@@ -97,21 +96,76 @@ describe('Discord privacy integration', () => {
 		await vi.advanceTimersByTimeAsync(25)
 		await timeoutResult
 
-		expect(storage.set).not.toHaveBeenCalled()
-		expect(JSON.stringify({ consoleWrites, storageWrites })).not.toMatch(SECRET_PATTERN)
+		expect(JSON.stringify(consoleWrites)).not.toMatch(SECRET_PATTERN)
 		expect(approved.current()).toBeNull()
 		expect(rejected.current()).toBeNull()
 		expect(expired.current()).toBeNull()
 	})
 
-	it('source privacy sentinel forbids credential APIs and secret-bearing telemetry at bridge boundaries', () => {
+	it('writes a sensitive finished session through the real DB adapter only after structural redaction', async () => {
+		const persisted: unknown[] = []
+		vi.doMock('idb', () => ({
+			openDB: vi.fn(async () => ({ put: vi.fn(async (_store: string, value: unknown) => {
+				persisted.push(value)
+			}) })),
+		}))
+		const { PERSISTED_TASK_REDACTION, saveSession } = await import('../../lib/db')
+		const record = await saveSession({
+			task: `send ${SECRET} to Discord`, sensitive: true, status: 'stopped',
+			history: [{
+				type: 'step', stepIndex: 0, reflection: { memory: SECRET },
+				action: { name: 'input_text', input: { text: SECRET }, output: SECRET },
+				usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+				rawRequest: { body: SECRET }, rawResponse: { body: SECRET },
+			}] as any,
+		})
+
+		expect(persisted).toHaveLength(1)
+		expect(persisted[0]).toEqual(record)
+		expect(record.task).toBe(PERSISTED_TASK_REDACTION)
+		expect(record.requiresReentry).toBe(true)
+		expect(JSON.stringify(persisted)).not.toMatch(SECRET_PATTERN)
+	})
+
+	it('AST privacy sentinel covers every Task 8-11 bridge, execution, UI and persistence sink', () => {
 		const files = [
-			'../pageBridgeAuth.ts', 'DiscordTabs.background.ts', 'DiscordDomAdapter.ts',
-			'DiscordConfirmationGate.ts',
+			'../pageBridgeAuth.ts', '../MultiPageAgent.ts', '../RemotePageController.ts',
+			'../RemotePageController.content.ts', '../RemotePageController.background.ts', '../useAgent.ts',
+			'../../entrypoints/content.ts', '../../entrypoints/background.ts',
+			'../../entrypoints/sidepanel/App.tsx', '../../lib/db.ts',
+			'DiscordTabs.background.ts', 'DiscordDomAdapter.ts', 'DiscordConfirmationGate.ts',
 		]
-		const source = files.map((file) => fs.readFileSync(path.resolve(__dirname, file), 'utf8')).join('\n')
+		const sources = files.map((file) => ({
+			file, source: fs.readFileSync(path.resolve(__dirname, file), 'utf8'),
+		}))
+		const source = sources.map(({ source: value }) => value).join('\n')
 		expect(source).not.toMatch(/chrome\.(?:cookies|identity)|browser\.(?:cookies|identity)/)
-		expect(source).not.toMatch(/console\.(?:log|info|warn|error)\([^\n]*(?:content|email|token|cookie|authorization)/i)
-		expect(source).not.toMatch(/storage\.(?:local|sync)\.(?:set|get)\([^\n]*(?:content|email|token|cookie|authorization)/i)
+
+		const forbiddenIdentifiers = /^(?:content|fullContent|email|token|accessToken|refreshToken|clientSecret|cookie|authorization|currentTask|history|body)$/i
+		for (const { file, source: value } of sources) {
+			const tree = ts.createSourceFile(file, value, ts.ScriptTarget.Latest, true, file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
+			const inspect = (node: ts.Node) => {
+				if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+					const owner = node.expression.expression.getText(tree)
+					const method = node.expression.name.text
+					const isConsole = owner === 'console' && ['log', 'info', 'warn', 'error', 'debug'].includes(method)
+					const isStorageWrite = /storage\.(?:local|sync)$/.test(owner) && method === 'set'
+					if (isConsole || isStorageWrite) {
+						const leaked = node.arguments.some((argument) => {
+							let found = false
+							const visitArgument = (child: ts.Node) => {
+								if (ts.isIdentifier(child) && forbiddenIdentifiers.test(child.text)) found = true
+								if (!found) ts.forEachChild(child, visitArgument)
+							}
+							visitArgument(argument)
+							return found
+						})
+						expect(leaked, `${file}: ${node.getText(tree)}`).toBe(false)
+					}
+				}
+				ts.forEachChild(node, inspect)
+			}
+			inspect(tree)
+		}
 	})
 })
