@@ -4,8 +4,12 @@ import {
 	getContentRuntimeErrorMessage,
 	shouldStopContentPolling,
 } from '@/agent/contentRuntimeGuards'
-import { authorizePageBridgeOrigin, isTrustedIndofunAigcOrigin } from '@/agent/pageBridgeAuth'
 import { observeDiscordDocument } from '@/agent/discord/DiscordDomAdapter'
+import {
+	authorizePageBridgeOrigin,
+	createDiscordBridgeContentMessageHandler,
+	isTrustedIndofunAigcOrigin,
+} from '@/agent/pageBridgeAuth'
 
 // import { DEMO_CONFIG } from '@/agent/constants'
 
@@ -85,6 +89,7 @@ async function initializePageBridge() {
 		if (!authorized) return
 
 		console.log('[PageAgentExt]: Page bridge authorized. Exposing agent to page.')
+		initializeDiscordPageBridge()
 
 		// add isolated world script
 		await exposeAgentToPage()
@@ -96,6 +101,20 @@ async function initializePageBridge() {
 			console.warn(`${DEBUG_PREFIX} Failed to initialize page bridge`, error)
 		}
 	}
+}
+
+function initializeDiscordPageBridge() {
+	const targetOrigin = pageMessageTargetOrigin()
+	const handler = createDiscordBridgeContentMessageHandler({
+		href: window.location.href,
+		origin: window.location.origin,
+		windowRef: window,
+		sendRuntimeMessage: (message) => chrome.runtime.sendMessage(message),
+		postPageResponse: (message) => window.postMessage(message, targetOrigin),
+	})
+	window.addEventListener('message', (event) => {
+		void handler(event)
+	})
 }
 
 function getChromeStorageLocal(): chrome.storage.StorageArea | null {

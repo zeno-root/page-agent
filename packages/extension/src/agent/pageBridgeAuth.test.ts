@@ -4,34 +4,68 @@ import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 
-import { authorizePageBridgeOrigin, shouldExposePageBridge } from './pageBridgeAuth'
+import {
+	authorizePageBridgeOrigin,
+	createDiscordBridgeContentMessageHandler,
+	shouldExposePageBridge,
+} from './pageBridgeAuth'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 describe('content script page bridge authorization', () => {
-	it.each([
-		'https://discord.com/channels/1/2',
-		'https://example.com/',
-	])('rejects %s before either token storage reader runs', async (href) => {
-		let extensionReads = 0
-		let pageReads = 0
+	it('never forwards Discord bridge messages for an untrusted page origin', async () => {
+		const windowRef = {}
+		const runtimeMessages: unknown[] = []
+		const pageResponses: unknown[] = []
+		const handler = createDiscordBridgeContentMessageHandler({
+			href: 'https://discord.com/channels/1/2',
+			origin: 'https://discord.com',
+			windowRef,
+			sendRuntimeMessage: async (message) => {
+				runtimeMessages.push(message)
+				return { success: true, tabs: [] }
+			},
+			postPageResponse: (message) => pageResponses.push(message),
+		})
 
-		await expect(
-			authorizePageBridgeOrigin({
-				href,
-				readExtensionToken: async () => {
-					extensionReads += 1
-					throw new Error('extension storage must not be read')
-				},
-				readPageToken: () => {
-					pageReads += 1
-					throw new Error('page storage must not be read')
-				},
-			})
-		).resolves.toBe(false)
-		expect(extensionReads).toBe(0)
-		expect(pageReads).toBe(0)
+		await handler({
+			source: windowRef,
+			origin: 'https://discord.com',
+			data: {
+				channel: 'PAGE_AGENT_EXT_REQUEST',
+				id: 1,
+				action: 'DISCORD_SCAN_V1',
+				payload: { tabScope: 'all-windows' },
+			},
+		})
+
+		expect(runtimeMessages).toEqual([])
+		expect(pageResponses).toEqual([])
 	})
+
+	it.each(['https://discord.com/channels/1/2', 'https://example.com/'])(
+		'rejects %s before either token storage reader runs',
+		async (href) => {
+			let extensionReads = 0
+			let pageReads = 0
+
+			await expect(
+				authorizePageBridgeOrigin({
+					href,
+					readExtensionToken: async () => {
+						extensionReads += 1
+						throw new Error('extension storage must not be read')
+					},
+					readPageToken: () => {
+						pageReads += 1
+						throw new Error('page storage must not be read')
+					},
+				})
+			).resolves.toBe(false)
+			expect(extensionReads).toBe(0)
+			expect(pageReads).toBe(0)
+		}
+	)
 
 	it('keeps trusted AIGC page token authorization functional', async () => {
 		let extensionReads = 0

@@ -7,6 +7,436 @@ const TRUSTED_AIGC_HOSTS = new Set([
 	'api.indofun.ai',
 ])
 
+const DISCORD_SCAN_RESULT_KEYS = [
+	'adapterVersion',
+	'avatarUrl',
+	'channelName',
+	'displayName',
+	'guildName',
+	'loginState',
+	'observedAt',
+	'origin',
+	'pageType',
+	'safePath',
+	'scanStatus',
+	'tabId',
+	'username',
+	'windowId',
+].sort()
+
+export type DiscordBridgeTabScope =
+	| 'current-window'
+	| 'all-windows'
+	| 'current_window'
+	| 'all_windows'
+
+export type DiscordBridgeAction =
+	| 'DISCORD_SCAN_V1'
+	| 'DISCORD_SNAPSHOT_V1'
+	| 'DISCORD_TARGET_V1'
+	| 'DISCORD_TARGET_CLEAR_V1'
+	| 'DISCORD_CONFIRM_V1'
+	| 'DISCORD_REJECT_V1'
+
+interface DiscordBridgeWindow {
+	addEventListener(type: 'message', listener: (event: any) => void): void
+	removeEventListener(type: 'message', listener: (event: any) => void): void
+	postMessage(message: unknown, targetOrigin: string): void
+}
+
+interface DiscordBridgeMessageEvent {
+	source: unknown
+	origin: string
+	data: unknown
+}
+
+interface DiscordScanInput {
+	tabScope: DiscordBridgeTabScope
+}
+
+interface DiscordTabInput {
+	tabId: number
+}
+
+interface DiscordTargetInput extends DiscordTabInput {
+	connectionId: string
+}
+
+interface DiscordConfirmationInput {
+	confirmationId: string
+}
+
+export function createDiscordBridgeApi(
+	windowRef: DiscordBridgeWindow,
+	targetOrigin: string,
+	nextId: () => number
+) {
+	const unsupported = (capability: 'discordTargetV1' | 'discordConfirmV1') => {
+		const error = new Error(`${capability} is not available in this extension version`) as Error & {
+			code: string
+			capability: string
+		}
+		error.code = 'PAGE_AGENT_DISCORD_CAPABILITY_UNSUPPORTED'
+		error.capability = capability
+		return Promise.reject(error)
+	}
+
+	return Object.freeze({
+		capabilities: Object.freeze(['discordScanV1'] as const),
+		scanDiscordTabs(input: DiscordScanInput) {
+			const payload = validateScanInput(input)
+			if (!payload) return Promise.reject(new TypeError('Invalid Discord scan request'))
+			return requestDiscordScan(windowRef, targetOrigin, nextId(), payload)
+		},
+		getDiscordTabSnapshot(input: DiscordTabInput) {
+			if (!validateTabInput(input))
+				return Promise.reject(new TypeError('Invalid Discord tab request'))
+			return unsupported('discordTargetV1')
+		},
+		selectDiscordTarget(input: DiscordTargetInput) {
+			if (!validateTargetInput(input)) {
+				return Promise.reject(new TypeError('Invalid Discord target request'))
+			}
+			return unsupported('discordTargetV1')
+		},
+		clearDiscordTarget() {
+			return unsupported('discordTargetV1')
+		},
+		confirmDiscordAction(input: DiscordConfirmationInput) {
+			if (!validateConfirmationInput(input)) {
+				return Promise.reject(new TypeError('Invalid Discord confirmation request'))
+			}
+			return unsupported('discordConfirmV1')
+		},
+		rejectDiscordAction(input: DiscordConfirmationInput) {
+			if (!validateConfirmationInput(input)) {
+				return Promise.reject(new TypeError('Invalid Discord confirmation request'))
+			}
+			return unsupported('discordConfirmV1')
+		},
+	})
+}
+
+export function createDiscordBridgeContentMessageHandler({
+	href,
+	origin,
+	windowRef,
+	sendRuntimeMessage,
+	postPageResponse,
+}: {
+	href: string
+	origin: string
+	windowRef: unknown
+	sendRuntimeMessage: (message: unknown) => Promise<unknown>
+	postPageResponse: (message: unknown) => void
+}) {
+	const trustedPage = isTrustedIndofunAigcOrigin(href) && origin === trustedOrigin(href)
+	return async (event: DiscordBridgeMessageEvent): Promise<void> => {
+		if (!trustedPage || event.source !== windowRef || event.origin !== origin) return
+		const request = requestEnvelope(event.data)
+		if (!request) return
+
+		if (request.action !== 'DISCORD_SCAN_V1') {
+			const validFutureRequest = validateFutureRequest(request.action, request.payload)
+			postPageResponse(
+				bridgeErrorResponse(
+					request.id,
+					request.action,
+					validFutureRequest
+						? 'PAGE_AGENT_DISCORD_CAPABILITY_UNSUPPORTED'
+						: 'DISCORD_BRIDGE_INVALID_REQUEST'
+				)
+			)
+			return
+		}
+
+		const scanInput = validateScanInput(request.payload)
+		if (!scanInput) {
+			postPageResponse(
+				bridgeErrorResponse(request.id, request.action, 'DISCORD_BRIDGE_INVALID_REQUEST')
+			)
+			return
+		}
+
+		try {
+			const response = await sendRuntimeMessage({
+				type: 'DISCORD_TABS_SCAN_V1',
+				tabScope: scanInput.tabScope,
+			})
+			if (!isValidRuntimeScanResponse(response)) {
+				postPageResponse(
+					bridgeErrorResponse(request.id, request.action, 'DISCORD_BRIDGE_INVALID_RESPONSE')
+				)
+				return
+			}
+			if (response.success !== true) {
+				postPageResponse(bridgeErrorResponse(request.id, request.action, response.error))
+				return
+			}
+			postPageResponse({
+				channel: 'PAGE_AGENT_EXT_RESPONSE',
+				id: request.id,
+				action: `${request.action}_RESULT`,
+				payload: response.tabs,
+			})
+		} catch {
+			postPageResponse(bridgeErrorResponse(request.id, request.action, 'DISCORD_TAB_SCAN_FAILED'))
+		}
+	}
+}
+
+function requestDiscordScan(
+	windowRef: DiscordBridgeWindow,
+	targetOrigin: string,
+	id: number,
+	payload: { tabScope: 'current-window' | 'all-windows' }
+): Promise<unknown[]> {
+	return new Promise((resolve, reject) => {
+		const handleMessage = (event: DiscordBridgeMessageEvent) => {
+			if (event.source !== windowRef || event.origin !== targetOrigin) return
+			if (!isRecord(event.data)) return
+			if (
+				event.data.channel !== 'PAGE_AGENT_EXT_RESPONSE' ||
+				event.data.id !== id ||
+				event.data.action !== 'DISCORD_SCAN_V1_RESULT'
+			) {
+				return
+			}
+			windowRef.removeEventListener('message', handleMessage)
+			if (
+				sameKeys(Object.keys(event.data), ['action', 'channel', 'errorCode', 'id']) &&
+				typeof event.data.errorCode === 'string'
+			) {
+				const error = new Error(event.data.errorCode) as Error & { code: string }
+				error.code = event.data.errorCode
+				reject(error)
+				return
+			}
+			if (
+				!sameKeys(Object.keys(event.data), ['action', 'channel', 'id', 'payload']) ||
+				!isDiscordScanTabs(event.data.payload)
+			) {
+				const error = new Error('DISCORD_BRIDGE_INVALID_RESPONSE') as Error & { code: string }
+				error.code = 'DISCORD_BRIDGE_INVALID_RESPONSE'
+				reject(error)
+				return
+			}
+			resolve(event.data.payload)
+		}
+		windowRef.addEventListener('message', handleMessage)
+		windowRef.postMessage(
+			{
+				channel: 'PAGE_AGENT_EXT_REQUEST',
+				id,
+				action: 'DISCORD_SCAN_V1',
+				payload,
+			},
+			targetOrigin
+		)
+	})
+}
+
+function requestEnvelope(value: unknown): {
+	id: number
+	action: DiscordBridgeAction
+	payload: unknown
+} | null {
+	if (!isRecord(value)) return null
+	if (!sameKeys(Object.keys(value), ['action', 'channel', 'id', 'payload'])) return null
+	if (value.channel !== 'PAGE_AGENT_EXT_REQUEST') return null
+	if (!Number.isSafeInteger(value.id) || Number(value.id) <= 0) return null
+	if (!isDiscordBridgeAction(value.action)) return null
+	return { id: Number(value.id), action: value.action, payload: value.payload }
+}
+
+function isDiscordBridgeAction(value: unknown): value is DiscordBridgeAction {
+	return [
+		'DISCORD_SCAN_V1',
+		'DISCORD_SNAPSHOT_V1',
+		'DISCORD_TARGET_V1',
+		'DISCORD_TARGET_CLEAR_V1',
+		'DISCORD_CONFIRM_V1',
+		'DISCORD_REJECT_V1',
+	].includes(String(value))
+}
+
+function validateFutureRequest(action: DiscordBridgeAction, payload: unknown): boolean {
+	if (action === 'DISCORD_SNAPSHOT_V1') return validateTabInput(payload)
+	if (action === 'DISCORD_TARGET_V1') return validateTargetInput(payload)
+	if (action === 'DISCORD_TARGET_CLEAR_V1')
+		return isRecord(payload) && Object.keys(payload).length === 0
+	if (action === 'DISCORD_CONFIRM_V1' || action === 'DISCORD_REJECT_V1') {
+		return validateConfirmationInput(payload)
+	}
+	return false
+}
+
+function validateScanInput(value: unknown): { tabScope: 'current-window' | 'all-windows' } | null {
+	if (!isRecord(value) || containsSensitiveKey(value)) return null
+	if (!sameKeys(Object.keys(value), ['tabScope'])) return null
+	if (value.tabScope === 'current-window' || value.tabScope === 'current_window') {
+		return { tabScope: 'current-window' }
+	}
+	if (value.tabScope === 'all-windows' || value.tabScope === 'all_windows') {
+		return { tabScope: 'all-windows' }
+	}
+	return null
+}
+
+function validateTabInput(value: unknown): value is DiscordTabInput {
+	return (
+		isRecord(value) &&
+		!containsSensitiveKey(value) &&
+		sameKeys(Object.keys(value), ['tabId']) &&
+		Number.isSafeInteger(value.tabId) &&
+		Number(value.tabId) > 0
+	)
+}
+
+function validateTargetInput(value: unknown): value is DiscordTargetInput {
+	return (
+		isRecord(value) &&
+		!containsSensitiveKey(value) &&
+		sameKeys(Object.keys(value), ['connectionId', 'tabId']) &&
+		Number.isSafeInteger(value.tabId) &&
+		Number(value.tabId) > 0 &&
+		isBoundedIdentifier(value.connectionId)
+	)
+}
+
+function validateConfirmationInput(value: unknown): value is DiscordConfirmationInput {
+	return (
+		isRecord(value) &&
+		!containsSensitiveKey(value) &&
+		sameKeys(Object.keys(value), ['confirmationId']) &&
+		isBoundedIdentifier(value.confirmationId)
+	)
+}
+
+function isBoundedIdentifier(value: unknown): value is string {
+	return (
+		typeof value === 'string' &&
+		value.length > 0 &&
+		value.length <= 128 &&
+		/^[A-Za-z0-9_-]+$/.test(value)
+	)
+}
+
+function isValidRuntimeScanResponse(
+	value: unknown
+): value is { success: true; tabs: unknown[] } | { success: false; error: string } {
+	if (!isRecord(value) || containsSensitiveKey(value)) return false
+	if (value.success === true) {
+		return sameKeys(Object.keys(value), ['success', 'tabs']) && isDiscordScanTabs(value.tabs)
+	}
+	return (
+		value.success === false &&
+		sameKeys(Object.keys(value), ['error', 'success']) &&
+		value.error === 'DISCORD_TAB_SCAN_FAILED'
+	)
+}
+
+function isDiscordScanTabs(value: unknown): value is unknown[] {
+	return Array.isArray(value) && value.every(isDiscordScanResult)
+}
+
+function isDiscordScanResult(value: unknown): boolean {
+	if (!isRecord(value) || containsSensitiveKey(value)) return false
+	if (!sameKeys(Object.keys(value), DISCORD_SCAN_RESULT_KEYS)) return false
+	return (
+		Number.isSafeInteger(value.tabId) &&
+		Number(value.tabId) > 0 &&
+		Number.isSafeInteger(value.windowId) &&
+		Number(value.windowId) >= 0 &&
+		isDiscordOrigin(value.origin) &&
+		['channel', 'dm', 'settings', 'login', 'unknown'].includes(String(value.pageType)) &&
+		['/app/channel', '/app/direct-message', '/app/settings', '/login', '/unknown'].includes(
+			String(value.safePath)
+		) &&
+		isNullableSafeText(value.username) &&
+		isNullableSafeText(value.displayName) &&
+		isNullableSafeUrl(value.avatarUrl) &&
+		isNullableSafeText(value.guildName) &&
+		isNullableSafeText(value.channelName) &&
+		['logged-in', 'logged-out', 'unknown'].includes(String(value.loginState)) &&
+		isIsoTimestamp(value.observedAt) &&
+		value.adapterVersion === 'discord-dom-v1' &&
+		['ready', 'unsupported', 'inaccessible', 'timeout'].includes(String(value.scanStatus))
+	)
+}
+
+function isDiscordOrigin(value: unknown): boolean {
+	if (typeof value !== 'string') return false
+	try {
+		const url = new URL(value)
+		return (
+			url.origin === value &&
+			url.protocol === 'https:' &&
+			(url.hostname === 'discord.com' || url.hostname.endsWith('.discord.com'))
+		)
+	} catch {
+		return false
+	}
+}
+
+function isNullableSafeText(value: unknown): boolean {
+	return (
+		value === null ||
+		(typeof value === 'string' &&
+			value.length <= 256 &&
+			!/[\u0000-\u001f\u007f-\u009f]/.test(value))
+	)
+}
+
+function isNullableSafeUrl(value: unknown): boolean {
+	return (
+		value === null ||
+		(typeof value === 'string' && value.length <= 2_048 && value.startsWith('https://'))
+	)
+}
+
+function isIsoTimestamp(value: unknown): boolean {
+	if (typeof value !== 'string') return false
+	const parsed = new Date(value)
+	return Number.isFinite(parsed.getTime()) && parsed.toISOString() === value
+}
+
+function containsSensitiveKey(value: unknown, seen = new WeakSet<object>()): boolean {
+	if (typeof value !== 'object' || value === null) return false
+	if (seen.has(value)) return true
+	seen.add(value)
+	for (const [key, nested] of Object.entries(value)) {
+		if (/(?:token|cookie|authorization|email)/i.test(key)) return true
+		if (containsSensitiveKey(nested, seen)) return true
+	}
+	return false
+}
+
+function bridgeErrorResponse(id: number, action: DiscordBridgeAction, errorCode: string) {
+	return {
+		channel: 'PAGE_AGENT_EXT_RESPONSE',
+		id,
+		action: `${action}_RESULT`,
+		errorCode,
+	}
+}
+
+function sameKeys(actual: string[], expected: string[]): boolean {
+	return [...actual].sort().join('\n') === [...expected].sort().join('\n')
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function trustedOrigin(href: string): string {
+	try {
+		return new URL(href).origin
+	} catch {
+		return ''
+	}
+}
+
 export function isTrustedIndofunAigcOrigin(href: string): boolean {
 	try {
 		const url = new URL(href)

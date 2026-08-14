@@ -1,0 +1,246 @@
+import { describe, expect, it } from 'vitest'
+
+import { createDiscordBridgeApi, createDiscordBridgeContentMessageHandler } from '../pageBridgeAuth'
+
+const SCAN_RESULT = {
+	tabId: 42,
+	windowId: 7,
+	origin: 'https://discord.com',
+	pageType: 'channel',
+	safePath: '/app/channel',
+	username: 'safe-user',
+	displayName: 'Safe User',
+	avatarUrl: 'https://cdn.discordapp.com/avatars/1/safe.webp',
+	guildName: 'Safe Guild',
+	channelName: 'general',
+	loginState: 'logged-in',
+	observedAt: '2026-08-14T06:00:00.000Z',
+	adapterVersion: 'discord-dom-v1',
+	scanStatus: 'ready',
+}
+
+function createWindowHarness() {
+	const listeners = new Set<(event: unknown) => void>()
+	const posts: Array<{ message: unknown; targetOrigin: string }> = []
+	const windowRef = {
+		addEventListener(type: string, listener: (event: unknown) => void) {
+			expect(type).toBe('message')
+			listeners.add(listener)
+		},
+		removeEventListener(type: string, listener: (event: unknown) => void) {
+			expect(type).toBe('message')
+			listeners.delete(listener)
+		},
+		postMessage(message: unknown, targetOrigin: string) {
+			posts.push({ message, targetOrigin })
+		},
+	}
+	return {
+		windowRef,
+		posts,
+		listenerCount: () => listeners.size,
+		emit(event: unknown) {
+			for (const listener of [...listeners]) listener(event)
+		},
+	}
+}
+
+describe('Discord page bridge', () => {
+	it('declares only the end-to-end scan capability and rejects future methods explicitly', async () => {
+		const harness = createWindowHarness()
+		const api = createDiscordBridgeApi(harness.windowRef, 'https://indofun.ai', () => 1)
+
+		expect(api.capabilities).toContain('discordScanV1')
+		expect(api.capabilities).not.toContain('discordTargetV1')
+		expect(api.capabilities).not.toContain('discordConfirmV1')
+		for (const operation of [
+			() => api.getDiscordTabSnapshot({ tabId: 42 }),
+			() => api.selectDiscordTarget({ tabId: 42, connectionId: 'connection-1' }),
+			() => api.clearDiscordTarget(),
+			() => api.confirmDiscordAction({ confirmationId: 'confirmation-1' }),
+			() => api.rejectDiscordAction({ confirmationId: 'confirmation-1' }),
+		]) {
+			await expect(operation()).rejects.toMatchObject({
+				code: 'PAGE_AGENT_DISCORD_CAPABILITY_UNSUPPORTED',
+			})
+		}
+		expect(harness.posts).toEqual([])
+	})
+
+	it('correlates scan responses by window source, exact origin, and request id', async () => {
+		const harness = createWindowHarness()
+		const api = createDiscordBridgeApi(harness.windowRef, 'https://indofun.ai', () => 17)
+		const pending = api.scanDiscordTabs({ tabScope: 'current_window' })
+
+		expect(harness.posts).toEqual([
+			{
+				targetOrigin: 'https://indofun.ai',
+				message: {
+					channel: 'PAGE_AGENT_EXT_REQUEST',
+					id: 17,
+					action: 'DISCORD_SCAN_V1',
+					payload: { tabScope: 'current-window' },
+				},
+			},
+		])
+
+		const validResponse = {
+			channel: 'PAGE_AGENT_EXT_RESPONSE',
+			id: 17,
+			action: 'DISCORD_SCAN_V1_RESULT',
+			payload: [SCAN_RESULT],
+		}
+		harness.emit({ source: {}, origin: 'https://indofun.ai', data: validResponse })
+		harness.emit({ source: harness.windowRef, origin: 'https://evil.example', data: validResponse })
+		harness.emit({
+			source: harness.windowRef,
+			origin: 'https://indofun.ai',
+			data: { ...validResponse, id: 18 },
+		})
+		expect(harness.listenerCount()).toBe(1)
+
+		harness.emit({ source: harness.windowRef, origin: 'https://indofun.ai', data: validResponse })
+		await expect(pending).resolves.toEqual([SCAN_RESULT])
+		expect(harness.listenerCount()).toBe(0)
+	})
+
+	it('forwards only an exact trusted scan request to the authenticated runtime scanner', async () => {
+		const windowRef = {}
+		const runtimeMessages: unknown[] = []
+		const pageResponses: unknown[] = []
+		const handler = createDiscordBridgeContentMessageHandler({
+			href: 'https://indofun.ai/page-agent',
+			origin: 'https://indofun.ai',
+			windowRef,
+			sendRuntimeMessage: async (message) => {
+				runtimeMessages.push(message)
+				return { success: true, tabs: [SCAN_RESULT] }
+			},
+			postPageResponse: (message) => pageResponses.push(message),
+		})
+
+		await handler({
+			source: windowRef,
+			origin: 'https://indofun.ai',
+			data: {
+				channel: 'PAGE_AGENT_EXT_REQUEST',
+				id: 9,
+				action: 'DISCORD_SCAN_V1',
+				payload: { tabScope: 'all-windows' },
+			},
+		})
+
+		expect(runtimeMessages).toEqual([{ type: 'DISCORD_TABS_SCAN_V1', tabScope: 'all-windows' }])
+		expect(pageResponses).toEqual([
+			{
+				channel: 'PAGE_AGENT_EXT_RESPONSE',
+				id: 9,
+				action: 'DISCORD_SCAN_V1_RESULT',
+				payload: [SCAN_RESULT],
+			},
+		])
+		expect(Object.keys(SCAN_RESULT)).toHaveLength(14)
+	})
+
+	it('does not forward trusted-page messages with a foreign source or mismatched origin', async () => {
+		const windowRef = {}
+		const runtimeMessages: unknown[] = []
+		const pageResponses: unknown[] = []
+		const handler = createDiscordBridgeContentMessageHandler({
+			href: 'https://indofun.ai/page-agent',
+			origin: 'https://indofun.ai',
+			windowRef,
+			sendRuntimeMessage: async (message) => {
+				runtimeMessages.push(message)
+				return { success: true, tabs: [] }
+			},
+			postPageResponse: (message) => pageResponses.push(message),
+		})
+		const data = {
+			channel: 'PAGE_AGENT_EXT_REQUEST',
+			id: 10,
+			action: 'DISCORD_SCAN_V1',
+			payload: { tabScope: 'all-windows' },
+		}
+
+		await handler({ source: {}, origin: 'https://indofun.ai', data })
+		await handler({ source: windowRef, origin: 'https://evil.example', data })
+
+		expect(runtimeMessages).toEqual([])
+		expect(pageResponses).toEqual([])
+	})
+
+	it('rejects unknown input fields and nested case-insensitive sensitive keys without forwarding', async () => {
+		const windowRef = {}
+		const runtimeMessages: unknown[] = []
+		const pageResponses: any[] = []
+		const handler = createDiscordBridgeContentMessageHandler({
+			href: 'https://indofun.ai/page-agent',
+			origin: 'https://indofun.ai',
+			windowRef,
+			sendRuntimeMessage: async (message) => {
+				runtimeMessages.push(message)
+				return { success: true, tabs: [] }
+			},
+			postPageResponse: (message) => pageResponses.push(message),
+		})
+
+		for (const [id, payload] of [
+			[1, { tabScope: 'all-windows', extra: true }],
+			[2, { tabScope: 'all-windows', metadata: { Authorization: 'secret' } }],
+			[3, { tabScope: 'all-windows', nested: { userEMAIL: 'private@example.test' } }],
+		]) {
+			await handler({
+				source: windowRef,
+				origin: 'https://indofun.ai',
+				data: {
+					channel: 'PAGE_AGENT_EXT_REQUEST',
+					id,
+					action: 'DISCORD_SCAN_V1',
+					payload,
+				},
+			})
+		}
+
+		expect(runtimeMessages).toEqual([])
+		expect(pageResponses).toHaveLength(3)
+		expect(
+			pageResponses.every((response) => response.errorCode === 'DISCORD_BRIDGE_INVALID_REQUEST')
+		).toBe(true)
+	})
+
+	it('rejects scan responses with unknown or sensitive fields instead of exposing them to the page', async () => {
+		const windowRef = {}
+		const pageResponses: any[] = []
+		const handler = createDiscordBridgeContentMessageHandler({
+			href: 'https://indofun.ai/page-agent',
+			origin: 'https://indofun.ai',
+			windowRef,
+			sendRuntimeMessage: async () => ({
+				success: true,
+				tabs: [{ ...SCAN_RESULT, profile: { CoOkIe: 'secret' } }],
+			}),
+			postPageResponse: (message) => pageResponses.push(message),
+		})
+
+		await handler({
+			source: windowRef,
+			origin: 'https://indofun.ai',
+			data: {
+				channel: 'PAGE_AGENT_EXT_REQUEST',
+				id: 11,
+				action: 'DISCORD_SCAN_V1',
+				payload: { tabScope: 'current-window' },
+			},
+		})
+
+		expect(pageResponses).toEqual([
+			{
+				channel: 'PAGE_AGENT_EXT_RESPONSE',
+				id: 11,
+				action: 'DISCORD_SCAN_V1_RESULT',
+				errorCode: 'DISCORD_BRIDGE_INVALID_RESPONSE',
+			},
+		])
+	})
+})

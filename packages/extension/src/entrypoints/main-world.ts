@@ -1,5 +1,7 @@
 import type { AgentActivity, AgentStatus, ExecutionResult, HistoricalEvent } from '@page-agent/core'
 
+import { createDiscordBridgeApi } from '@/agent/pageBridgeAuth'
+
 export type Execute = (task: string, config: ExecuteConfig) => Promise<ExecutionResult>
 
 export interface PlatformAppearanceConfig {
@@ -146,12 +148,21 @@ export default defineUnlistedScript(() => {
 		)
 	}
 
+	const discordBridge = createDiscordBridgeApi(window, targetOrigin, getId)
+
 	;(window as any).PAGE_AGENT_EXT_VERSION = __VERSION__
 	;(window as any).PAGE_AGENT_EXT = {
 		version: __VERSION__,
+		capabilities: ['execute', 'stop', 'appearance', ...discordBridge.capabilities],
 		execute,
 		stop,
 		setAppearance,
+		scanDiscordTabs: discordBridge.scanDiscordTabs,
+		getDiscordTabSnapshot: discordBridge.getDiscordTabSnapshot,
+		selectDiscordTarget: discordBridge.selectDiscordTarget,
+		clearDiscordTarget: discordBridge.clearDiscordTarget,
+		confirmDiscordAction: discordBridge.confirmDiscordAction,
+		rejectDiscordAction: discordBridge.rejectDiscordAction,
 	}
 })
 
