@@ -112,7 +112,15 @@ function initializeDiscordPageBridge() {
 		windowRef: window,
 		sendRuntimeMessage: (message) => chrome.runtime.sendMessage(message),
 		postPageResponse: (message) => window.postMessage(message, targetOrigin),
-		resolveConfirmation: resolveActiveDiscordConfirmation,
+		resolveConfirmation: async (input) => {
+			const authorization = resolveActiveDiscordConfirmation(input)
+			if (authorization) {
+				const response = await chrome.runtime.sendMessage({
+					type: 'DISCORD_CONFIRMATION_APPROVED_V1', ...authorization,
+				})
+				if (response?.success !== true) throw new Error('PAGE_AGENT_CONFIRMATION_EXPIRED')
+			}
+		},
 	})
 	window.addEventListener('message', (event) => {
 		void handler(event)

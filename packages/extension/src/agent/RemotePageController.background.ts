@@ -7,6 +7,49 @@ import {
 	EXECUTE_JAVASCRIPT_TIMEOUT_MS,
 	runExecuteJavascriptWithPolicy,
 } from './executeJavascriptPolicy'
+import { isTrustedIndofunAigcOrigin } from './pageBridgeAuth'
+
+const contentSecrets = new Map<number, string>()
+const approvedConfirmations = new Map<string, {
+	authorizationToken: string; tabId: number; expiresAt: number; timer: ReturnType<typeof setTimeout>
+}>()
+
+export function handleDiscordConfirmationAuthorizationMessage(
+	message: unknown,
+	sender: chrome.runtime.MessageSender,
+	sendResponse: (response: unknown) => void
+): true | undefined {
+	if (!message || typeof message !== 'object' ||
+		(message as any).type !== 'DISCORD_CONFIRMATION_APPROVED_V1') return
+	const senderHref = sender.tab?.url ?? sender.url
+	const record = message as Record<string, unknown>
+	if (!senderHref || !isTrustedIndofunAigcOrigin(senderHref) ||
+		Object.keys(record).sort().join('\n') !== [
+			'authorizationToken', 'confirmationId', 'tabId', 'type',
+		].join('\n') || typeof record.confirmationId !== 'string' ||
+		typeof record.authorizationToken !== 'string' || !Number.isSafeInteger(record.tabId)) {
+		sendResponse({ success: false, error: 'PAGE_AGENT_CONFIRMATION_EXPIRED' })
+		return true
+	}
+	const existing = approvedConfirmations.get(record.confirmationId)
+	if (existing) clearTimeout(existing.timer)
+	while (approvedConfirmations.size >= 1_024) {
+		const oldest = approvedConfirmations.entries().next().value as
+			[string, { timer: ReturnType<typeof setTimeout> }] | undefined
+		if (!oldest) break
+		clearTimeout(oldest[1].timer)
+		approvedConfirmations.delete(oldest[0])
+	}
+	const timer = setTimeout(() => approvedConfirmations.delete(record.confirmationId as string), 60_000)
+	approvedConfirmations.set(record.confirmationId, {
+		authorizationToken: record.authorizationToken,
+		tabId: Number(record.tabId),
+		expiresAt: Date.now() + 60_000,
+		timer,
+	})
+	sendResponse({ success: true })
+	return true
+}
 
 export function handlePageControlMessage(
 	message: { type: 'PAGE_CONTROL'; action: string; payload: any; targetTabId: number },
@@ -21,7 +64,14 @@ export function handlePageControlMessage(
 
 	if (action === 'get_my_tab_id') {
 		debug('get_my_tab_id', sender.tab?.id)
-		sendResponse({ tabId: sender.tab?.id || null })
+		const tabId = sender.tab?.id || null
+		if (tabId === null) {
+			sendResponse({ tabId: null, pageControlSecret: null })
+			return
+		}
+		const pageControlSecret = crypto.randomUUID()
+		contentSecrets.set(tabId, pageControlSecret)
+		sendResponse({ tabId, pageControlSecret })
 		return
 	}
 
@@ -43,12 +93,29 @@ export function handlePageControlMessage(
 		return true
 	}
 
+	let forwardedPayload = payload
+	if (action === 'execute_discord_confirmed_action') {
+		const confirmationId = String(payload?.confirmationId || '')
+		const authorizationToken = String(payload?.authorizationToken || '')
+		const approved = approvedConfirmations.get(confirmationId)
+		approvedConfirmations.delete(confirmationId)
+		if (approved) clearTimeout(approved.timer)
+		const pageControlSecret = contentSecrets.get(targetTabId)
+		if (!approved || approved.expiresAt <= Date.now() || approved.tabId !== targetTabId ||
+			!constantTimeEqual(approved.authorizationToken, authorizationToken) || !pageControlSecret) {
+			sendResponse({ success: false, error: 'PAGE_AGENT_CONFIRMATION_REQUIRED' })
+			return true
+		}
+		const { authorizationToken: _authorizationToken, ...confirmedPayload } = payload
+		forwardedPayload = { ...confirmedPayload, pageControlSecret }
+	}
+
 	// proxy to content script
 	chrome.tabs
 		.sendMessage(targetTabId, {
 			type: 'PAGE_CONTROL',
 			action,
-			payload,
+			payload: forwardedPayload,
 		})
 		.then((result) => {
 			sendResponse(result)
@@ -69,6 +136,15 @@ export function handlePageControlMessage(
 		})
 
 	return true // async response
+}
+
+function constantTimeEqual(left: string, right: string): boolean {
+	const length = Math.max(left.length, right.length)
+	let mismatch = left.length ^ right.length
+	for (let index = 0; index < length; index += 1) {
+		mismatch |= (left.charCodeAt(index) || 0) ^ (right.charCodeAt(index) || 0)
+	}
+	return mismatch === 0
 }
 
 async function executeJavascriptInFinalDocument(

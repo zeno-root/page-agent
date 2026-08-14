@@ -1,4 +1,7 @@
-import { handlePageControlMessage } from '@/agent/RemotePageController.background'
+import {
+	handleDiscordConfirmationAuthorizationMessage,
+	handlePageControlMessage,
+} from '@/agent/RemotePageController.background'
 import { handleTabControlMessage, setupTabEventsPort } from '@/agent/TabsController.background'
 import { handleLlmFetchMessage } from '@/agent/backgroundFetch'
 import { handleDiscordTabsScanMessage } from '@/agent/discord/DiscordTabs.background'
@@ -22,6 +25,10 @@ export default defineBackground(() => {
 	// message proxy
 
 	chrome.runtime.onMessage.addListener((message, sender, sendResponse): true | undefined => {
+		const confirmationAuthorization = handleDiscordConfirmationAuthorizationMessage(
+			message, sender, sendResponse
+		)
+		if (confirmationAuthorization) return confirmationAuthorization
 		const discordResponse = handleDiscordTabsScanMessage(message, sender, sendResponse, chrome)
 		if (discordResponse) {
 			return discordResponse

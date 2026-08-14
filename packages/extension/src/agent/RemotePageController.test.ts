@@ -153,6 +153,7 @@ describe('RemotePageController executeJavascript', () => {
 
 		const pending = controller.inputText(4, 'hello')
 		await vi.waitFor(() => expect(confirmations).toHaveLength(1))
+		expect(controller.hasSensitiveDiscordMutation).toBe(true)
 		expect(sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'input_text' }))
 
 		gate.resolve({ confirmationId: 'confirmation-1', decision: 'approve' })
@@ -165,6 +166,8 @@ describe('RemotePageController executeJavascript', () => {
 			action: 'execute_discord_confirmed_action',
 			payload: expect.objectContaining({ confirmationId: 'confirmation-1', targetProof: 'element-proof-1' }),
 		}))
+		controller.resetSensitiveDiscordMutation()
+		expect(controller.hasSensitiveDiscordMutation).toBe(false)
 	})
 
 	it('keeps safe Discord reads unblocked and fails closed for script execution', async () => {

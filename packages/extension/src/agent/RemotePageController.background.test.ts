@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { handlePageControlMessage } from './RemotePageController.background'
+import {
+	handleDiscordConfirmationAuthorizationMessage,
+	handlePageControlMessage,
+} from './RemotePageController.background'
 
 function installChromeMock() {
 	const scripting = {
@@ -90,5 +93,43 @@ describe('handlePageControlMessage execute_javascript', () => {
 		})
 
 		expect(errorSpy).not.toHaveBeenCalled()
+	})
+
+	it('rejects random confirmation ids and consumes a trusted approval exactly once', async () => {
+		const { tabs } = installChromeMock()
+		let handshake: any
+		handlePageControlMessage(
+			{ type: 'PAGE_CONTROL', action: 'get_my_tab_id', payload: {}, targetTabId: 9 },
+			{ tab: { id: 9 } } as chrome.runtime.MessageSender,
+			(response) => { handshake = response }
+		)
+		const payload = {
+			action: 'click_element', payload: [4], confirmationId: 'approved-1',
+			targetProof: 'proof-1', authorizationToken: 'approval-token-1',
+		}
+		await expect(dispatch('execute_discord_confirmed_action', payload)).resolves.toMatchObject({
+			success: false, error: 'PAGE_AGENT_CONFIRMATION_REQUIRED',
+		})
+
+		const approvalResponse = vi.fn()
+		handleDiscordConfirmationAuthorizationMessage({
+			type: 'DISCORD_CONFIRMATION_APPROVED_V1', confirmationId: 'approved-1',
+			authorizationToken: 'approval-token-1', tabId: 9,
+		}, { url: 'https://indofun.ai/aigc' } as chrome.runtime.MessageSender, approvalResponse)
+		expect(approvalResponse).toHaveBeenCalledWith({ success: true })
+
+		await expect(dispatch('execute_discord_confirmed_action', payload)).resolves.toEqual({
+			success: true, message: 'content response',
+		})
+		expect(tabs.sendMessage).toHaveBeenLastCalledWith(9, {
+			type: 'PAGE_CONTROL', action: 'execute_discord_confirmed_action',
+			payload: {
+				action: 'click_element', payload: [4], confirmationId: 'approved-1',
+				targetProof: 'proof-1', pageControlSecret: handshake.pageControlSecret,
+			},
+		})
+		await expect(dispatch('execute_discord_confirmed_action', payload)).resolves.toMatchObject({
+			success: false, error: 'PAGE_AGENT_CONFIRMATION_REQUIRED',
+		})
 	})
 })

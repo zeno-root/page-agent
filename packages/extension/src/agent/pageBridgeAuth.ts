@@ -182,7 +182,9 @@ export function createDiscordBridgeContentMessageHandler({
 	windowRef: unknown
 	sendRuntimeMessage: (message: unknown) => Promise<unknown>
 	postPageResponse: (message: unknown) => void
-	resolveConfirmation?: (input: { confirmationId: string; decision: 'approve' | 'reject' }) => void
+	resolveConfirmation?: (input: {
+		confirmationId: string; decision: 'approve' | 'reject'
+	}) => unknown
 }) {
 	const trustedPage = isTrustedIndofunAigcOrigin(href) && origin === trustedOrigin(href)
 	return async (event: DiscordBridgeMessageEvent): Promise<void> => {
@@ -197,7 +199,7 @@ export function createDiscordBridgeContentMessageHandler({
 				return
 			}
 			try {
-				resolveConfirmation({
+				await resolveConfirmation({
 					confirmationId: (request.payload as DiscordConfirmationInput).confirmationId,
 					decision: request.action === 'DISCORD_CONFIRM_V1' ? 'approve' : 'reject',
 				})

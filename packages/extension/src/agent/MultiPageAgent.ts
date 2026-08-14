@@ -126,6 +126,8 @@ async function readDiscordTargetSnapshot(tabId: number): Promise<DiscordTargetSn
  * - can be used from a side panel or a content script
  */
 export class MultiPageAgent extends PageAgentCore {
+	private readonly remotePageController: RemotePageController
+
 	constructor(config: MultiPageAgentConfig) {
 		// multi page controller
 		const tabsController = new TabsController()
@@ -192,6 +194,7 @@ export class MultiPageAgent extends PageAgentCore {
 			customSystemPrompt: systemPrompt,
 
 			onBeforeTask: async (agent) => {
+				pageController.resetSensitiveDiscordMutation()
 				activeTaskId = agent.taskId
 				deactivateConfirmationGate = activateDiscordConfirmationGate(confirmationGate)
 				await targetBinding?.freeze()
@@ -238,6 +241,7 @@ export class MultiPageAgent extends PageAgentCore {
 				tabsController.dispose()
 			},
 		})
+		this.remotePageController = pageController
 
 		this.addEventListener('statuschange', () => {
 			const running = this.status === 'running'
@@ -257,6 +261,10 @@ export class MultiPageAgent extends PageAgentCore {
 				activeTaskId = ''
 			}
 		})
+	}
+
+	get hasSensitiveDiscordMutation(): boolean {
+		return this.remotePageController.hasSensitiveDiscordMutation
 	}
 }
 

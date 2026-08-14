@@ -43,6 +43,7 @@ export class RemotePageController {
 		assertTargetCurrent?: () => Promise<void>
 	}
 	private pendingContentProofs = new Map<string, { tabId: number; proofs: Set<string> }>()
+	private sensitiveDiscordMutation = false
 
 	constructor(
 		tabsController: TabsController,
@@ -58,6 +59,14 @@ export class RemotePageController {
 
 	get currentTabId(): number | null {
 		return this.tabsController.currentTabId
+	}
+
+	get hasSensitiveDiscordMutation(): boolean {
+		return this.sensitiveDiscordMutation
+	}
+
+	resetSensitiveDiscordMutation(): void {
+		this.sensitiveDiscordMutation = false
 	}
 
 	private async getCurrentUrl(): Promise<string> {
@@ -276,7 +285,9 @@ export class RemotePageController {
 	private async guardDiscordMutation(
 		action: string,
 		payload: any
-	): Promise<DomActionReturn | { confirmationId: string; targetProof: string } | null> {
+	): Promise<DomActionReturn | {
+		confirmationId: string; targetProof: string; authorizationToken: string
+	} | null> {
 		if (!isDiscordPageUrl(await this.getCurrentUrl())) return null
 		const confirmation = this.discordConfirmation
 		const context = confirmation?.getTaskContext()
@@ -290,6 +301,7 @@ export class RemotePageController {
 			action,
 			key: action === 'press_key' ? String(payload?.[0] ?? '') : undefined,
 		}) === 'safe') return null
+		this.sensitiveDiscordMutation = true
 		const description = await this.describeDiscordAction(action, payload, context.tabId)
 		if (!description) {
 			return confirmationFailure('PAGE_AGENT_CONFIRMATION_TARGET_CHANGED')
@@ -314,11 +326,12 @@ export class RemotePageController {
 			issuedProofs.add(currentDescription.targetProof)
 			const currentRisky = buildRiskyAction(context, action, payload, currentDescription)
 			if (!currentRisky) throw confirmationCodeError('PAGE_AGENT_CONFIRMATION_TARGET_CHANGED')
-			confirmation.gate.consume(currentRisky)
+			const authorizationToken = confirmation.gate.consume(currentRisky)
 			this.pendingContentProofs.delete(context.taskId)
 			return {
 				confirmationId: pending.confirmationId,
 				targetProof: currentDescription.targetProof,
+				authorizationToken,
 			}
 		} catch (error) {
 			for (const proof of issuedProofs) this.revokeContentProof(context.tabId, proof)

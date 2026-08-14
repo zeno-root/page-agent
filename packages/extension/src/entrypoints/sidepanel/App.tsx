@@ -65,7 +65,9 @@ export default function App() {
 
 	const getSelectedUploadFile = useCallback(() => selectedUploadFileRef.current, [])
 
-	const { status, history, activity, currentTask, config, execute, stop, configure } = useAgent({
+	const {
+		status, history, activity, currentTask, isCurrentTaskSensitive, config, execute, stop, configure,
+	} = useAgent({
 		getSelectedUploadFile,
 	})
 
@@ -130,11 +132,13 @@ export default function App() {
 			history.length > 0 &&
 			currentTask
 		) {
-			saveSession({ task: currentTask, history, status }).catch((err) =>
+			saveSession({
+				task: currentTask, history, status, sensitive: isCurrentTaskSensitive(),
+			}).catch((err) =>
 				console.error('[SidePanel] Failed to save session:', err)
 			)
 		}
-	}, [status, history, currentTask])
+	}, [status, history, currentTask, isCurrentTaskSensitive])
 
 	// Auto-scroll to bottom on new events
 	useEffect(() => {

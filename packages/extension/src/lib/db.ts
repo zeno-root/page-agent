@@ -2,9 +2,10 @@ import type { HistoricalEvent } from '@page-agent/core'
 import { type DBSchema, type IDBPDatabase, openDB } from 'idb'
 
 const DB_NAME = 'page-agent-ext'
-const DB_VERSION = 2
+const DB_VERSION = 3
 
 export const PERSISTED_TASK_REDACTION = '[task content not persisted]'
+const PERSISTED_HISTORY_REDACTION = '[sensitive Discord session content not persisted]'
 
 export interface SessionRecord {
 	id: string
@@ -12,42 +13,65 @@ export interface SessionRecord {
 	history: HistoricalEvent[]
 	status: 'completed' | 'error' | 'stopped'
 	createdAt: number
+	sensitive: boolean
 	requiresReentry: boolean
 }
 
-/** Session history is durable; user task text is intentionally memory-only. */
-export function sanitizeSessionRecord(
-	record: SessionRecord | Omit<SessionRecord, 'requiresReentry'>
-): SessionRecord {
-	const history = redactTaskFromHistory(record.history, record.task)
-	return record.task === PERSISTED_TASK_REDACTION &&
-		'requiresReentry' in record && record.requiresReentry && history === record.history
-		? record as SessionRecord
-		: { ...record, task: PERSISTED_TASK_REDACTION, history, requiresReentry: true }
+type LegacySessionRecord = Omit<SessionRecord, 'sensitive' | 'requiresReentry'> & {
+	sensitive?: boolean
+	requiresReentry?: boolean
 }
 
-function redactTaskFromHistory(history: HistoricalEvent[], task: string): HistoricalEvent[] {
-	if (!task || task === PERSISTED_TASK_REDACTION) return history
-	let changed = false
-	const visit = (value: unknown): unknown => {
-		if (typeof value === 'string' && value.includes(task)) {
-			changed = true
-			return value.split(task).join(PERSISTED_TASK_REDACTION)
-		}
-		if (Array.isArray(value)) return value.map((item) => visit(item))
-		if (value && typeof value === 'object') {
-			return Object.fromEntries(Object.entries(value).flatMap(([entryKey, entryValue]) => {
-				if (entryKey === 'rawRequest' || entryKey === 'rawResponse') {
-					changed = true
-					return []
-				}
-				return [[entryKey, visit(entryValue)]]
-			}))
-		}
-		return value
+/** Only explicitly sensitive sessions lose content; ordinary browser history remains compatible. */
+export function sanitizeSessionRecord(record: LegacySessionRecord): SessionRecord {
+	if (!isExplicitlySensitive(record)) {
+		return { ...record, sensitive: false, requiresReentry: false }
 	}
-	const sanitized = visit(history) as HistoricalEvent[]
-	return changed ? sanitized : history
+	return {
+		...record,
+		task: PERSISTED_TASK_REDACTION,
+		history: sanitizeSensitiveHistory(record.history),
+		sensitive: true,
+		requiresReentry: true,
+	}
+}
+
+function isExplicitlySensitive(record: LegacySessionRecord): boolean {
+	if (record.sensitive || record.requiresReentry || record.task === PERSISTED_TASK_REDACTION) return true
+	const serialized = JSON.stringify(record.history)
+	return serialized.includes('redacted for Discord mutation') ||
+		serialized.includes('PAGE_AGENT_CONFIRMATION_') ||
+		serialized.includes('discord_confirmation')
+}
+
+function sanitizeSensitiveHistory(history: HistoricalEvent[]): HistoricalEvent[] {
+	return history.map((event): HistoricalEvent => {
+		if (event.type === 'step') {
+			return {
+				type: 'step',
+				stepIndex: event.stepIndex,
+				reflection: Object.fromEntries(Object.keys(event.reflection).map((key) =>
+					[key, PERSISTED_HISTORY_REDACTION]
+				)),
+				action: {
+					name: event.action.name,
+					input: PERSISTED_HISTORY_REDACTION,
+					output: PERSISTED_HISTORY_REDACTION,
+				},
+				usage: event.usage,
+			}
+		}
+		if (event.type === 'observation') {
+			return { type: 'observation', content: PERSISTED_HISTORY_REDACTION }
+		}
+		if (event.type === 'retry') {
+			return { ...event, message: PERSISTED_HISTORY_REDACTION }
+		}
+		if (event.type === 'error') {
+			return { type: 'error', message: PERSISTED_HISTORY_REDACTION }
+		}
+		return event
+	})
 }
 
 interface PageAgentDB extends DBSchema {
@@ -68,12 +92,12 @@ function getDB() {
 					const store = db.createObjectStore('sessions', { keyPath: 'id' })
 					store.createIndex('by-created', 'createdAt')
 				}
-				if (oldVersion >= 1 && oldVersion < 2) {
+				if (oldVersion >= 1 && oldVersion < 3) {
 					const store = transaction.objectStore('sessions')
-					void store.openCursor().then(function redactLegacyTask(cursor): Promise<void> | void {
+					void store.openCursor().then(function migrateExplicitSensitive(cursor): Promise<void> | void {
 						if (!cursor) return
 						return cursor.update(sanitizeSessionRecord(cursor.value)).then(() =>
-							cursor.continue().then(redactLegacyTask)
+							cursor.continue().then(migrateExplicitSensitive)
 						)
 					})
 				}
@@ -96,7 +120,7 @@ export async function saveSession(
 	return record
 }
 
-/** List sessions, newest first */
+/** List sessions, newest first. */
 export async function listSessions(): Promise<SessionRecord[]> {
 	const db = await getDB()
 	const all = await db.getAllFromIndex('sessions', 'by-created')

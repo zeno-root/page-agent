@@ -38,6 +38,7 @@ export interface UseAgentResult {
 	history: HistoricalEvent[]
 	activity: AgentActivity | null
 	currentTask: string
+	isCurrentTaskSensitive: () => boolean
 	config: ExtConfig | null
 	execute: (task: string) => Promise<ExecutionResult>
 	stop: () => void
@@ -132,6 +133,11 @@ export function useAgent(options: UseAgentOptions = {}): UseAgentResult {
 		agentRef.current?.stop()
 	}, [])
 
+	const isCurrentTaskSensitive = useCallback(
+		() => agentRef.current?.hasSensitiveDiscordMutation ?? false,
+		[]
+	)
+
 	const configure = useCallback(
 		async ({
 			language,
@@ -170,6 +176,7 @@ export function useAgent(options: UseAgentOptions = {}): UseAgentResult {
 		history,
 		activity,
 		currentTask,
+		isCurrentTaskSensitive,
 		config,
 		execute,
 		stop,

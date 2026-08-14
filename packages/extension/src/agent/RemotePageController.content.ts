@@ -16,6 +16,7 @@ export function initPageController() {
 	let stopped = false
 	const discordActionProofs = createDiscordActionProofRegistry()
 	const consumedConfirmationIds = createConfirmationReplayCache()
+	let pageControlSecret: string | null = null
 
 	function stopContentRuntime() {
 		stopped = true
@@ -61,7 +62,11 @@ export function initPageController() {
 		myTabIdPromise = runtime
 			.sendMessage({ type: 'PAGE_CONTROL', action: 'get_my_tab_id' })
 			.then((response) => {
-				return (response as { tabId: number | null }).tabId
+				const handshake = response as { tabId: number | null; pageControlSecret?: unknown }
+				pageControlSecret = typeof handshake.pageControlSecret === 'string'
+					? handshake.pageControlSecret
+					: null
+				return handshake.tabId
 			})
 			.catch((error) => {
 				if (shouldStopContentPolling(error)) {
@@ -169,7 +174,7 @@ export function initPageController() {
 					break
 				case 'execute_discord_confirmed_action':
 					executeDiscordConfirmedAction(
-						pc, payload, discordActionProofs, consumedConfirmationIds
+						pc, payload, discordActionProofs, consumedConfirmationIds, pageControlSecret
 					)
 						.then((result) => sendResponse(result))
 						.catch((error: unknown) => handleContentError(error, sendResponse, stopContentRuntime))
@@ -280,9 +285,13 @@ async function executeDiscordConfirmedAction(
 	pageController: any,
 	request: unknown,
 	proofRegistry: ReturnType<typeof createDiscordActionProofRegistry>,
-	consumedConfirmationIds: ReturnType<typeof createConfirmationReplayCache>
+	consumedConfirmationIds: ReturnType<typeof createConfirmationReplayCache>,
+	pageControlSecret: string | null
 ): Promise<unknown> {
 	if (!isExactConfirmedActionRequest(request)) throw confirmationContentError('PAGE_AGENT_CONFIRMATION_TARGET_CHANGED')
+	if (!pageControlSecret || !constantTimeEqual(request.pageControlSecret, pageControlSecret)) {
+		throw confirmationContentError('PAGE_AGENT_CONFIRMATION_REQUIRED')
+	}
 	if (consumedConfirmationIds.has(request.confirmationId)) {
 		throw confirmationContentError('PAGE_AGENT_CONFIRMATION_EXPIRED')
 	}
@@ -434,14 +443,17 @@ export function createConfirmationReplayCache(maxSize = 1_024, ttlMs = 60_000) {
 }
 
 function isExactConfirmedActionRequest(value: unknown): value is {
-	action: string; payload: any; confirmationId: string; targetProof: string
+	action: string; payload: any; confirmationId: string; targetProof: string; pageControlSecret: string
 } {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) return false
 	const record = value as Record<string, unknown>
-	return Object.keys(record).sort().join('\n') === ['action', 'confirmationId', 'payload', 'targetProof'].join('\n') &&
+	return Object.keys(record).sort().join('\n') === [
+		'action', 'confirmationId', 'pageControlSecret', 'payload', 'targetProof',
+	].join('\n') &&
 		DISCORD_MUTATION_ACTIONS.has(String(record.action)) &&
 		typeof record.confirmationId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(record.confirmationId) &&
-		typeof record.targetProof === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(record.targetProof)
+		typeof record.targetProof === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(record.targetProof) &&
+		typeof record.pageControlSecret === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(record.pageControlSecret)
 }
 
 function isDiscordLocation(): boolean {

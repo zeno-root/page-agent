@@ -27,6 +27,7 @@ interface ActiveRecord {
 	decision: Decision
 	timeoutId: ReturnType<typeof setTimeout> | null
 	waiter: { resolve: () => void; reject: (error: Error) => void } | null
+	authorizationToken: string | null
 }
 
 interface Tombstone {
@@ -65,6 +66,7 @@ export class DiscordConfirmationGate {
 		})
 		const active: ActiveRecord = {
 			confirmation, exactBinding, decision: 'pending', timeoutId: null, waiter: null,
+			authorizationToken: null,
 		}
 		active.timeoutId = setTimeout(() => {
 			if (this.active === active) this.moveToTombstone('expired')
@@ -74,7 +76,9 @@ export class DiscordConfirmationGate {
 		return confirmation
 	}
 
-	resolve(input: { confirmationId: string; decision: 'approve' | 'reject' }): void {
+	resolve(input: { confirmationId: string; decision: 'approve' | 'reject' }): {
+		confirmationId: string; authorizationToken: string; tabId: number
+	} | null {
 		this.expireIfNeeded()
 		if (!this.active || !constantTimeEqual(this.active.confirmation.confirmationId, input.confirmationId)) {
 			throw confirmationError('PAGE_AGENT_CONFIRMATION_EXPIRED')
@@ -85,12 +89,18 @@ export class DiscordConfirmationGate {
 		}
 		if (input.decision === 'reject') {
 			this.moveToTombstone('rejected')
-			return
+			return null
 		}
 		this.active.decision = 'approved'
+		this.active.authorizationToken = crypto.randomUUID()
 		if (this.active.timeoutId) clearTimeout(this.active.timeoutId)
 		this.active.timeoutId = null
 		this.active.waiter?.resolve()
+		return {
+			confirmationId: this.active.confirmation.confirmationId,
+			authorizationToken: this.active.authorizationToken,
+			tabId: this.active.confirmation.tabId,
+		}
 	}
 
 	waitForDecision(input: DiscordRiskyActionInput): Promise<void> {
@@ -112,7 +122,7 @@ export class DiscordConfirmationGate {
 		})
 	}
 
-	consume(input: DiscordRiskyActionInput): void {
+	consume(input: DiscordRiskyActionInput): string {
 		this.expireIfNeeded()
 		const exactBinding = canonicalBinding(input)
 		if (!this.active) {
@@ -130,7 +140,10 @@ export class DiscordConfirmationGate {
 		if (this.active.decision !== 'approved') {
 			throw confirmationError('PAGE_AGENT_CONFIRMATION_REQUIRED')
 		}
+		const authorizationToken = this.active.authorizationToken
+		if (!authorizationToken) throw confirmationError('PAGE_AGENT_CONFIRMATION_REQUIRED')
 		this.moveToTombstone('consumed')
+		return authorizationToken
 	}
 
 	revokeTask(taskId: string): void {
@@ -180,9 +193,9 @@ export function activateDiscordConfirmationGate(gate: DiscordConfirmationGate): 
 export function resolveActiveDiscordConfirmation(input: {
 	confirmationId: string
 	decision: 'approve' | 'reject'
-}): void {
+}): { confirmationId: string; authorizationToken: string; tabId: number } | null {
 	if (!activeGate) throw confirmationError('PAGE_AGENT_CONFIRMATION_EXPIRED')
-	activeGate.resolve(input)
+	return activeGate.resolve(input)
 }
 
 /** Fixed-size digest comparison keeps mismatch location from changing comparison work. */

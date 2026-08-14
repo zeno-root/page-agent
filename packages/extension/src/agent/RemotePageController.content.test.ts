@@ -72,7 +72,7 @@ vi.mock('@page-agent/page-controller', () => {
 
 function installChromeMock() {
 	let listener: ((message: any, sender: any, sendResponse: any) => true | undefined) | null = null
-	const sendMessage = vi.fn(async () => ({ tabId: 7 }))
+	const sendMessage = vi.fn(async () => ({ tabId: 7, pageControlSecret: 'content-secret-1' }))
 	const get = vi.fn(async (key: string) => {
 		const values: Record<string, unknown> = {
 			agentHeartbeat: Date.now(),
@@ -188,6 +188,7 @@ describe('RemotePageController content script runtime guards', () => {
 		const swappedResponse = vi.fn()
 		chromeMock.listener?.({ type: 'PAGE_CONTROL', action: 'execute_discord_confirmed_action', payload: {
 			action: 'click_element', payload: [4], confirmationId: 'confirmation-1', targetProof: proof,
+			pageControlSecret: 'content-secret-1',
 		} }, {}, swappedResponse)
 		await vi.waitFor(() => expect(swappedResponse).toHaveBeenCalledWith(expect.objectContaining({
 			success: false, error: 'PAGE_AGENT_CONFIRMATION_TARGET_CHANGED',
@@ -203,6 +204,7 @@ describe('RemotePageController content script runtime guards', () => {
 		const currentProof = currentDescription.mock.calls[0][0].targetProof
 		const confirmedMessage = { type: 'PAGE_CONTROL', action: 'execute_discord_confirmed_action', payload: {
 			action: 'click_element', payload: [4], confirmationId: 'confirmation-2', targetProof: currentProof,
+			pageControlSecret: 'content-secret-1',
 		} }
 		const successResponse = vi.fn()
 		chromeMock.listener?.(confirmedMessage, {}, successResponse)
@@ -239,10 +241,34 @@ describe('RemotePageController content script runtime guards', () => {
 		const executeResponse = vi.fn()
 		chromeMock.listener?.({ type: 'PAGE_CONTROL', action: 'execute_discord_confirmed_action', payload: {
 			action: 'click_element', payload: [4], confirmationId: 'confirmation-semantic-swap', targetProof: proof,
+			pageControlSecret: 'content-secret-1',
 		} }, {}, executeResponse)
 
 		await vi.waitFor(() => expect(executeResponse).toHaveBeenCalledWith(expect.objectContaining({
 			success: false, error: 'PAGE_AGENT_CONFIRMATION_TARGET_CHANGED',
+		})))
+		expect(pageControllerState.clicks).toBe(0)
+	})
+
+	it('rejects a described proof paired with a forged final-document capability', async () => {
+		;(window as any).happyDOM.setURL('https://discord.com/channels/1/2')
+		pageControllerState.targetElement = document.createElement('button')
+		const chromeMock = installChromeMock()
+		initPageController()
+		const described = vi.fn()
+		chromeMock.listener?.({
+			type: 'PAGE_CONTROL', action: 'describe_discord_action',
+			payload: { action: 'click_element', payload: [4] },
+		}, {}, described)
+		await vi.waitFor(() => expect(described).toHaveBeenCalled())
+		const response = vi.fn()
+		chromeMock.listener?.({ type: 'PAGE_CONTROL', action: 'execute_discord_confirmed_action', payload: {
+			action: 'click_element', payload: [4], confirmationId: 'forged-confirmation',
+			targetProof: described.mock.calls[0][0].targetProof,
+			pageControlSecret: 'forged-content-secret',
+		} }, {}, response)
+		await vi.waitFor(() => expect(response).toHaveBeenCalledWith(expect.objectContaining({
+			success: false, error: 'PAGE_AGENT_CONFIRMATION_REQUIRED',
 		})))
 		expect(pageControllerState.clicks).toBe(0)
 	})

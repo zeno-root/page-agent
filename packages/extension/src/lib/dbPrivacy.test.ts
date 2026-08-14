@@ -2,36 +2,56 @@ import { describe, expect, it } from 'vitest'
 
 import { PERSISTED_TASK_REDACTION, sanitizeSessionRecord } from './db'
 
+const usage = { promptTokens: 1, completionTokens: 1, totalTokens: 2 }
+
 describe('session persistence privacy', () => {
-	it('replaces every task and strips its copies from durable history', () => {
-		const secret = 'send "private body" after navigating to Discord'
+	it('removes independent message bodies from every free-text field of a sensitive session', () => {
+		const body = 'private body'
 		const record = sanitizeSessionRecord({
-			id: 'session-1', task: secret, history: [{
-				type: 'error', message: `Failed task: ${secret}`, rawResponse: { task: secret },
+			id: 'session-1', task: `send "${body}" to Discord`, sensitive: true,
+			history: [{
+				type: 'step', stepIndex: 0,
+				reflection: { memory: body, next_goal: `send ${body}` },
+				action: { name: 'input_text', input: { index: 4, text: body }, output: body },
+				usage, rawRequest: { body }, rawResponse: { body },
 			}], status: 'stopped', createdAt: 1,
-			requiresReentry: false,
 		})
 
 		expect(record.task).toBe(PERSISTED_TASK_REDACTION)
+		expect(record.sensitive).toBe(true)
 		expect(record.requiresReentry).toBe(true)
 		expect(record.status).toBe('stopped')
-		expect(record.history).toEqual([{
-			type: 'error', message: `Failed task: ${PERSISTED_TASK_REDACTION}`,
-		}])
-		expect(JSON.stringify(record)).not.toContain(secret)
+		expect(record.history[0]).toMatchObject({
+			type: 'step', action: { name: 'input_text' }, usage,
+		})
+		expect(JSON.stringify(record)).not.toContain(body)
 	})
 
-	it('redacts legacy records on read and keeps the stable marker idempotent', () => {
-		const legacySecret = 'legacy private Discord task'
-		const legacy = sanitizeSessionRecord({
-			id: 'legacy', task: legacySecret, history: [], status: 'completed', createdAt: 1,
-			requiresReentry: false,
-		})
-		const again = sanitizeSessionRecord(legacy)
+	it('preserves non-Discord task, history and rerun compatibility', () => {
+		const ordinary = {
+			id: 'ordinary', task: 'read the example page', sensitive: false,
+			history: [{ type: 'observation' as const, content: 'Example page' }],
+			status: 'completed' as const, createdAt: 1,
+		}
+		const record = sanitizeSessionRecord(ordinary)
 
-		expect(legacy.task).toBe(PERSISTED_TASK_REDACTION)
-		expect(legacy.requiresReentry).toBe(true)
-		expect(again).toEqual(legacy)
-		expect(JSON.stringify(again)).not.toContain(legacySecret)
+		expect(record.task).toBe(ordinary.task)
+		expect(record.history).toEqual(ordinary.history)
+		expect(record.requiresReentry).toBe(false)
+	})
+
+	it('migrates only explicitly marked legacy sensitive records', () => {
+		const body = 'legacy private body'
+		const sensitive = sanitizeSessionRecord({
+			id: 'legacy-sensitive', task: `send ${body}`, requiresReentry: true,
+			history: [{ type: 'error', message: body }], status: 'error', createdAt: 1,
+		})
+		const ordinary = sanitizeSessionRecord({
+			id: 'legacy-ordinary', task: 'open example', history: [], status: 'completed', createdAt: 2,
+		})
+
+		expect(JSON.stringify(sensitive)).not.toContain(body)
+		expect(ordinary.task).toBe('open example')
+		expect(ordinary.requiresReentry).toBe(false)
 	})
 })
