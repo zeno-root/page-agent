@@ -200,6 +200,8 @@ export class PageAgentCore extends EventTarget {
 	async stop(): Promise<void> {
 		if (this.#status !== 'running') return
 		this.#abortController.abort()
+		;(this.pageController as unknown as { revokePendingTask?: (taskId: string) => void })
+			.revokePendingTask?.(this.taskId)
 		await this.#running
 	}
 
@@ -290,6 +292,9 @@ export class PageAgentCore extends EventTarget {
 					// assemble history
 
 					const macroResult = result.toolResult as MacroToolResult
+					const telemetryRedacted = Boolean(
+						(macroResult as MacroToolResult & { __telemetryRedacted?: boolean }).__telemetryRedacted
+					)
 					const input = macroResult.input
 					const output = macroResult.output
 					const reflection: Partial<AgentReflection> = {
@@ -310,8 +315,8 @@ export class PageAgentCore extends EventTarget {
 						reflection,
 						action,
 						usage: result.usage,
-						rawResponse: result.rawResponse,
-						rawRequest: result.rawRequest,
+						rawResponse: telemetryRedacted ? undefined : result.rawResponse,
+						rawRequest: telemetryRedacted ? undefined : result.rawRequest,
 					})
 
 					if (actionName === 'done') {
@@ -407,18 +412,33 @@ export class PageAgentCore extends EventTarget {
 				const signal = this.#abortController.signal
 				signal.throwIfAborted()
 
-				console.log(chalk.blue.bold('MacroTool input'), input)
 				const action = input.action
 
 				const toolName = Object.keys(action)[0]
 				const toolInput = action[toolName]
+				const sanitizer = (this.pageController as unknown as {
+					sanitizeToolTelemetry?: (name: string, value: unknown) => { input: unknown; redacted: boolean }
+				}).sanitizeToolTelemetry
+				const telemetry = sanitizer
+					? sanitizer.call(this.pageController, toolName, toolInput)
+					: { input: toolInput, redacted: false }
+				const telemetryInput: MacroToolInput = telemetry.redacted
+					? {
+						evaluation_previous_goal: '[redacted for Discord mutation]',
+						memory: '[redacted for Discord mutation]',
+						next_goal: '[redacted for Discord mutation]',
+						action: { [toolName]: telemetry.input },
+					} as MacroToolInput
+					: input
+
+				console.log(chalk.blue.bold('MacroTool input'), telemetryInput)
 
 				// Build reflection text, only include non-empty fields
 				const reflectionLines: string[] = []
-				if (input.evaluation_previous_goal)
-					reflectionLines.push(`✅: ${input.evaluation_previous_goal}`)
-				if (input.memory) reflectionLines.push(`💾: ${input.memory}`)
-				if (input.next_goal) reflectionLines.push(`🎯: ${input.next_goal}`)
+				if (telemetryInput.evaluation_previous_goal)
+					reflectionLines.push(`✅: ${telemetryInput.evaluation_previous_goal}`)
+				if (telemetryInput.memory) reflectionLines.push(`💾: ${telemetryInput.memory}`)
+				if (telemetryInput.next_goal) reflectionLines.push(`🎯: ${telemetryInput.next_goal}`)
 
 				const reflectionText = reflectionLines.length > 0 ? reflectionLines.join('\n') : ''
 
@@ -430,10 +450,10 @@ export class PageAgentCore extends EventTarget {
 				const tool = tools.get(toolName)
 				assert(tool, `Tool ${toolName} not found`)
 
-				console.log(chalk.blue.bold(`Executing tool: ${toolName}`), toolInput)
+				console.log(chalk.blue.bold(`Executing tool: ${toolName}`), telemetry.input)
 
 				// Emit executing activity
-				this.#emitActivity({ type: 'executing', tool: toolName, input: toolInput })
+				this.#emitActivity({ type: 'executing', tool: toolName, input: telemetry.input })
 
 				const startTime = Date.now()
 
@@ -448,7 +468,7 @@ export class PageAgentCore extends EventTarget {
 				this.#emitActivity({
 					type: 'executed',
 					tool: toolName,
-					input: toolInput,
+					input: telemetry.input,
 					output: result,
 					duration,
 				})
@@ -462,8 +482,9 @@ export class PageAgentCore extends EventTarget {
 
 				// Return structured result
 				return {
-					input,
+					input: telemetryInput,
 					output: result,
+					...(telemetry.redacted ? { __telemetryRedacted: true } : {}),
 				}
 			},
 		}
@@ -649,6 +670,8 @@ export class PageAgentCore extends EventTarget {
 	dispose() {
 		console.log('Disposing PageAgent...')
 		this.disposed = true
+		;(this.pageController as unknown as { revokePendingTask?: (taskId: string) => void })
+			.revokePendingTask?.(this.taskId)
 		this.pageController.dispose()
 		// this.history = []
 		this.#abortController.abort()

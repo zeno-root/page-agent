@@ -37,4 +37,12 @@ describe('classifyDiscordAction', () => {
 			'other_mutation'
 		)
 	})
+
+	it.each([
+		['accept_invite', '<a href=/invite>Accept Invite</a>'],
+		['delete_message', '<a href=/messages/1/delete>Delete Message</a>'],
+	])('does not let navigation metadata override %s risk', (expected, target) => {
+		expect(classifyDiscordAction({ action: 'click_element', target, adapterIntent: 'navigate' }))
+			.toBe(expected)
+	})
 })

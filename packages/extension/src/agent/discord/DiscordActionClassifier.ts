@@ -48,9 +48,6 @@ export function classifyDiscordAction(input: DiscordActionDescriptor): DiscordAc
 
 	if (SAFE_ACTIONS.has(action)) return 'safe'
 	if (action === 'press_key' && SAFE_NAVIGATION_KEYS.has(normalized(input.key))) return 'safe'
-	if (action === 'click_element' && input.adapterIntent && SAFE_CLICK_INTENTS.has(input.adapterIntent)) {
-		return 'safe'
-	}
 	if (input.adapterRisk === 'irreversible' || input.adapterIntent === 'irreversible') {
 		return 'adapter_irreversible'
 	}
@@ -85,6 +82,9 @@ export function classifyDiscordAction(input: DiscordActionDescriptor): DiscordAc
 		(action === 'press_key' && normalized(input.key) === 'enter' && target.includes('message'))
 	) {
 		return 'send_message'
+	}
+	if (action === 'click_element' && input.adapterIntent && SAFE_CLICK_INTENTS.has(input.adapterIntent)) {
+		return 'safe'
 	}
 
 	// input/select/click/keyboard/script and every unknown action may write state.

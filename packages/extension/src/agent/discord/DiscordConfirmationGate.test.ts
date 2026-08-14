@@ -107,4 +107,48 @@ describe('DiscordConfirmationGate', () => {
 		)
 		expectCode(() => gate.consume(action()), 'PAGE_AGENT_CONFIRMATION_EXPIRED')
 	})
+
+	it('compares the exact canonical action rather than a colliding custom digest', () => {
+		const gate = new DiscordConfirmationGate({ createId: () => 'c1' })
+		gate.prepare(action({ content: '0000020a' }))
+		gate.resolve({ confirmationId: 'c1', decision: 'approve' })
+		expectCode(
+			() => gate.consume(action({ content: '00001a94' })),
+			'PAGE_AGENT_CONFIRMATION_TARGET_CHANGED'
+		)
+	})
+
+	it('settles an awaiting action deterministically on approve, reject, timeout, and revoke', async () => {
+		vi.useFakeTimers()
+		try {
+			const approved = new DiscordConfirmationGate({ createId: () => 'approve' })
+			approved.prepare(action())
+			const approval = approved.waitForDecision(action())
+			approved.resolve({ confirmationId: 'approve', decision: 'approve' })
+			await expect(approval).resolves.toBeUndefined()
+
+			const rejected = new DiscordConfirmationGate({ createId: () => 'reject' })
+			rejected.prepare(action())
+			const rejection = rejected.waitForDecision(action())
+			const rejectedExpectation = expect(rejection).rejects.toMatchObject({ code: 'PAGE_AGENT_CONFIRMATION_REJECTED' })
+			rejected.resolve({ confirmationId: 'reject', decision: 'reject' })
+			await rejectedExpectation
+
+			const expired = new DiscordConfirmationGate({ createId: () => 'expire', ttlMs: 100 })
+			expired.prepare(action())
+			const expiration = expired.waitForDecision(action())
+			const expiredExpectation = expect(expiration).rejects.toMatchObject({ code: 'PAGE_AGENT_CONFIRMATION_EXPIRED' })
+			await vi.advanceTimersByTimeAsync(100)
+			await expiredExpectation
+
+			const revoked = new DiscordConfirmationGate({ createId: () => 'revoke' })
+			revoked.prepare(action())
+			const revocation = revoked.waitForDecision(action())
+			const revokedExpectation = expect(revocation).rejects.toMatchObject({ code: 'PAGE_AGENT_CONFIRMATION_EXPIRED' })
+			revoked.revokeTask('task-1')
+			await revokedExpectation
+		} finally {
+			vi.useRealTimers()
+		}
+	})
 })

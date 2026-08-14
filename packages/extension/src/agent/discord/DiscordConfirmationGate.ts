@@ -23,13 +23,14 @@ type TombstoneOutcome = 'rejected' | 'expired' | 'consumed' | 'target_changed' |
 
 interface ActiveRecord {
 	confirmation: DiscordRiskConfirmation
-	fingerprint: string
+	exactBinding: string
 	decision: Decision
+	timeoutId: ReturnType<typeof setTimeout> | null
+	waiter: { resolve: () => void; reject: (error: Error) => void } | null
 }
 
 interface Tombstone {
 	confirmationId: string
-	fingerprint: string
 	outcome: TombstoneOutcome
 }
 
@@ -48,9 +49,9 @@ export class DiscordConfirmationGate {
 
 	prepare(input: DiscordRiskyActionInput): DiscordRiskConfirmation {
 		this.expireIfNeeded()
-		const fingerprint = fingerprintAction(input)
+		const exactBinding = canonicalBinding(input)
 		if (this.active) {
-			if (constantTimeEqual(this.active.fingerprint, fingerprint)) {
+			if (constantTimeEqual(this.active.exactBinding, exactBinding)) {
 				return this.active.confirmation
 			}
 			throw confirmationError('PAGE_AGENT_CONFIRMATION_REQUIRED')
@@ -62,7 +63,13 @@ export class DiscordConfirmationGate {
 			confirmationId: this.createId(),
 			expiresAt: this.now() + this.ttlMs,
 		})
-		this.active = { confirmation, fingerprint, decision: 'pending' }
+		const active: ActiveRecord = {
+			confirmation, exactBinding, decision: 'pending', timeoutId: null, waiter: null,
+		}
+		active.timeoutId = setTimeout(() => {
+			if (this.active === active) this.moveToTombstone('expired')
+		}, this.ttlMs)
+		this.active = active
 		this.tombstone = null
 		return confirmation
 	}
@@ -81,20 +88,42 @@ export class DiscordConfirmationGate {
 			return
 		}
 		this.active.decision = 'approved'
+		if (this.active.timeoutId) clearTimeout(this.active.timeoutId)
+		this.active.timeoutId = null
+		this.active.waiter?.resolve()
+	}
+
+	waitForDecision(input: DiscordRiskyActionInput): Promise<void> {
+		this.expireIfNeeded()
+		const exactBinding = canonicalBinding(input)
+		if (!this.active || !constantTimeEqual(this.active.exactBinding, exactBinding)) {
+			return Promise.reject(confirmationError('PAGE_AGENT_CONFIRMATION_TARGET_CHANGED'))
+		}
+		if (this.active.decision === 'approved') return Promise.resolve()
+		if (this.active.waiter) {
+			return Promise.reject(confirmationError('PAGE_AGENT_CONFIRMATION_REQUIRED'))
+		}
+		return new Promise<void>((resolve, reject) => {
+			if (!this.active) {
+				reject(confirmationError('PAGE_AGENT_CONFIRMATION_EXPIRED'))
+				return
+			}
+			this.active.waiter = { resolve, reject }
+		})
 	}
 
 	consume(input: DiscordRiskyActionInput): void {
 		this.expireIfNeeded()
-		const fingerprint = fingerprintAction(input)
+		const exactBinding = canonicalBinding(input)
 		if (!this.active) {
-			if (this.tombstone && constantTimeEqual(this.tombstone.fingerprint, fingerprint)) {
+			if (this.tombstone) {
 				const code = codeForOutcome(this.tombstone.outcome)
 				this.tombstone = null
 				throw confirmationError(code)
 			}
 			throw confirmationError('PAGE_AGENT_CONFIRMATION_REQUIRED')
 		}
-		if (!constantTimeEqual(this.active.fingerprint, fingerprint)) {
+		if (!constantTimeEqual(this.active.exactBinding, exactBinding)) {
 			this.moveToTombstone('target_changed')
 			throw confirmationError('PAGE_AGENT_CONFIRMATION_TARGET_CHANGED')
 		}
@@ -121,26 +150,22 @@ export class DiscordConfirmationGate {
 
 	private moveToTombstone(outcome: TombstoneOutcome): void {
 		if (!this.active) return
+		if (this.active.timeoutId) clearTimeout(this.active.timeoutId)
+		const waiter = this.active.waiter
 		this.tombstone = {
 			confirmationId: this.active.confirmation.confirmationId,
-			fingerprint: this.active.fingerprint,
 			outcome,
 		}
 		this.active = null
+		if (waiter && outcome !== 'consumed') waiter.reject(confirmationError(codeForOutcome(outcome)))
 	}
 }
 
-function fingerprintAction(input: DiscordRiskyActionInput): string {
-	return digest([
-		input.taskId,
-		input.connectionId ?? '',
-		String(input.tabId),
-		input.actionType,
-		input.targetSummary,
-		input.contentSummary ?? '',
-		input.content ?? '',
-		input.bindingValue ?? '',
-	].join('\u001f'))
+function canonicalBinding(input: DiscordRiskyActionInput): string {
+	return JSON.stringify([
+		input.taskId, input.connectionId, input.tabId, input.actionType, input.targetSummary,
+		input.contentSummary, input.content, input.bindingValue ?? null,
+	])
 }
 
 let activeGate: DiscordConfirmationGate | null = null
@@ -168,19 +193,6 @@ function constantTimeEqual(left: string, right: string): boolean {
 		mismatch |= (left.charCodeAt(index) || 0) ^ (right.charCodeAt(index) || 0)
 	}
 	return mismatch === 0
-}
-
-function digest(value: string): string {
-	let high = 0xcbf29ce4
-	let low = 0x84222325
-	for (let index = 0; index < value.length; index += 1) {
-		const code = value.charCodeAt(index)
-		low ^= code
-		low = Math.imul(low, 0x1b3)
-		high ^= code >>> 8
-		high = Math.imul(high, 0x1000193)
-	}
-	return `${(high >>> 0).toString(16).padStart(8, '0')}${(low >>> 0).toString(16).padStart(8, '0')}`
 }
 
 function codeForOutcome(outcome: TombstoneOutcome): string {

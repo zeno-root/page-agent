@@ -40,7 +40,10 @@ export class RemotePageController {
 		gate: DiscordConfirmationGate
 		getTaskContext: () => { taskId: string; connectionId: string | null; tabId: number } | null
 		onConfirmationRequired: (confirmation: DiscordRiskConfirmation) => void
+		assertTargetCurrent?: () => Promise<void>
 	}
+	private lastKnownUrl = ''
+	private pendingContentProofs = new Map<string, { tabId: number; proofs: Set<string> }>()
 
 	constructor(
 		tabsController: TabsController,
@@ -61,7 +64,39 @@ export class RemotePageController {
 	private async getCurrentUrl(): Promise<string> {
 		if (!this.currentTabId) return ''
 		const { url } = await this.tabsController.getTabInfo(this.currentTabId)
-		return url || ''
+		this.lastKnownUrl = url || ''
+		return this.lastKnownUrl
+	}
+
+	/** Core telemetry hook: never expose Discord mutation content to logs/history/activity. */
+	sanitizeToolTelemetry(toolName: string, input: unknown): { input: unknown; redacted: boolean } {
+		if (!isDiscordPageUrl(this.lastKnownUrl)) return { input, redacted: false }
+		if (toolName === 'input_text' || toolName === 'select_dropdown_option') {
+			const record = input && typeof input === 'object' ? input as Record<string, unknown> : {}
+			const text = typeof record.text === 'string' ? record.text : ''
+			return {
+				input: { ...record, text: `[redacted Discord content: ${text.length} characters]` },
+				redacted: true,
+			}
+		}
+		if (toolName === 'execute_javascript') {
+			const record = input && typeof input === 'object' ? input as Record<string, unknown> : {}
+			const script = typeof record.script === 'string' ? record.script : ''
+			return {
+				input: { ...record, script: `[redacted Discord script: ${script.length} characters]` },
+				redacted: true,
+			}
+		}
+		return { input, redacted: false }
+	}
+
+	revokePendingTask(taskId: string): void {
+		const pending = this.pendingContentProofs.get(taskId)
+		if (pending) {
+			for (const proof of pending.proofs) this.revokeContentProof(pending.tabId, proof)
+			this.pendingContentProofs.delete(taskId)
+		}
+		this.discordConfirmation?.gate.revokeTask(taskId)
 	}
 
 	private async getCurrentTitle(): Promise<string> {
@@ -216,14 +251,14 @@ export class RemotePageController {
 			}
 		}
 
-		const confirmationFailure = await this.guardDiscordMutation(action, payload)
-		if (confirmationFailure) return confirmationFailure
+		const authorization = await this.guardDiscordMutation(action, payload)
+		if (authorization && 'success' in authorization) return authorization
 
 		const result = await sendMessage({
 			type: 'PAGE_CONTROL',
-			action: action,
+			action: authorization ? 'execute_discord_confirmed_action' : action,
 			targetTabId: this.currentTabId!,
-			payload,
+			payload: authorization ? { action, payload, ...authorization } : payload,
 		})
 		if (action === 'input_text' && this.discordConfirmation) {
 			return result?.success === true
@@ -233,56 +268,83 @@ export class RemotePageController {
 		return result
 	}
 
-	private async guardDiscordMutation(action: string, payload: any): Promise<DomActionReturn | null> {
+	private async guardDiscordMutation(
+		action: string,
+		payload: any
+	): Promise<DomActionReturn | { confirmationId: string; targetProof: string } | null> {
+		if (!isDiscordPageUrl(await this.getCurrentUrl())) return null
 		const confirmation = this.discordConfirmation
 		const context = confirmation?.getTaskContext()
-		if (!confirmation || !context || context.tabId !== this.currentTabId) return null
+		if (!confirmation || !context) {
+			return confirmationFailure('PAGE_AGENT_CONFIRMATION_REQUIRED')
+		}
+		if (context.tabId !== this.currentTabId) {
+			return confirmationFailure('PAGE_AGENT_CONFIRMATION_TARGET_CHANGED')
+		}
 		if (classifyDiscordAction({
 			action,
 			key: action === 'press_key' ? String(payload?.[0] ?? '') : undefined,
 		}) === 'safe') return null
-		const description = await sendMessage({
-			type: 'PAGE_CONTROL', action: 'describe_discord_action', targetTabId: context.tabId,
-			payload: { action, payload },
-		})
-		if (!description || description.success !== true) {
+		const description = await this.describeDiscordAction(action, payload, context.tabId)
+		if (!description) {
 			return confirmationFailure('PAGE_AGENT_CONFIRMATION_TARGET_CHANGED')
 		}
-		const actionType = classifyDiscordAction({
-			action,
-			target: description.targetSummary,
-			content: actionContent(action, payload).content,
-			key: action === 'press_key' ? String(payload?.[0] ?? '') : undefined,
+		const risky = buildRiskyAction(context, action, payload, description)
+		if (!risky) return null
+		const issuedProofs = new Set([description.targetProof])
+		this.pendingContentProofs.set(context.taskId, { tabId: context.tabId, proofs: issuedProofs })
+		try {
+			const existing = confirmation.gate.current()
+			const pending = confirmation.gate.prepare(risky)
+			if (!existing) confirmation.onConfirmationRequired(pending)
+			await confirmation.gate.waitForDecision(risky)
+			try {
+				await confirmation.assertTargetCurrent?.()
+			} catch {
+				throw confirmationCodeError('PAGE_AGENT_CONFIRMATION_TARGET_CHANGED')
+			}
+
+			const currentDescription = await this.describeDiscordAction(action, payload, context.tabId)
+			if (!currentDescription) throw confirmationCodeError('PAGE_AGENT_CONFIRMATION_TARGET_CHANGED')
+			issuedProofs.add(currentDescription.targetProof)
+			const currentRisky = buildRiskyAction(context, action, payload, currentDescription)
+			if (!currentRisky) throw confirmationCodeError('PAGE_AGENT_CONFIRMATION_TARGET_CHANGED')
+			confirmation.gate.consume(currentRisky)
+			this.pendingContentProofs.delete(context.taskId)
+			return {
+				confirmationId: pending.confirmationId,
+				targetProof: currentDescription.targetProof,
+			}
+		} catch (error) {
+			for (const proof of issuedProofs) this.revokeContentProof(context.tabId, proof)
+			this.pendingContentProofs.delete(context.taskId)
+			return confirmationFailure(errorCode(error))
+		}
+	}
+
+	private revokeContentProof(tabId: number, targetProof: string): void {
+		void sendMessage({
+			type: 'PAGE_CONTROL', action: 'revoke_discord_action_proof', targetTabId: tabId,
+			payload: { targetProof },
+		})
+	}
+
+	private async describeDiscordAction(action: string, payload: any, tabId: number): Promise<{
+		targetSummary: string
+		targetProof: string
+		adapterIntent?: string
+		adapterRisk?: string
+	} | null> {
+		const description = await sendMessage({
+			type: 'PAGE_CONTROL', action: 'describe_discord_action', targetTabId: tabId,
+			payload: { action, payload },
+		})
+		if (!description || description.success !== true) return null
+		return {
+			targetSummary: boundedSummary(description.targetSummary, `${action} target`),
+			targetProof: boundedSummary(description.targetProof, `${action}:document`),
 			adapterIntent: description.adapterIntent ?? undefined,
 			adapterRisk: description.adapterRisk ?? undefined,
-		})
-		if (actionType === 'safe') return null
-		const content = actionContent(action, payload)
-		const risky: DiscordRiskyActionInput = {
-			taskId: context.taskId,
-			connectionId: context.connectionId,
-			tabId: context.tabId,
-			actionType,
-			targetSummary: boundedSummary(description.targetSummary, `${action} target`),
-			contentSummary: content.summary,
-			content: content.display,
-			bindingValue: content.binding,
-		}
-		try {
-			confirmation.gate.consume(risky)
-			return null
-		} catch (error) {
-			const code = errorCode(error)
-			if (code === 'PAGE_AGENT_CONFIRMATION_REQUIRED') {
-				try {
-					const pending = confirmation.gate.prepare(risky)
-					confirmation.onConfirmationRequired(pending)
-					return confirmationFailure(code, pending.confirmationId)
-				} catch (prepareError) {
-					return confirmationFailure(errorCode(prepareError))
-				}
-			}
-			return confirmationFailure(code)
 		}
 	}
 }
@@ -302,6 +364,40 @@ function errorCode(error: unknown): string {
 	return typeof (error as { code?: unknown })?.code === 'string'
 		? (error as { code: string }).code
 		: 'PAGE_AGENT_CONFIRMATION_EXPIRED'
+}
+
+function confirmationCodeError(code: string): Error & { code: string } {
+	const error = new Error(code) as Error & { code: string }
+	error.code = code
+	return error
+}
+
+function buildRiskyAction(
+	context: { taskId: string; connectionId: string | null; tabId: number },
+	action: string,
+	payload: any,
+	description: { targetSummary: string; targetProof: string; adapterIntent?: string; adapterRisk?: string }
+): DiscordRiskyActionInput | null {
+	const content = actionContent(action, payload)
+	const actionType = classifyDiscordAction({
+		action,
+		target: description.targetSummary,
+		content: content.content,
+		key: action === 'press_key' ? String(payload?.[0] ?? '') : undefined,
+		adapterIntent: description.adapterIntent,
+		adapterRisk: description.adapterRisk,
+	})
+	if (actionType === 'safe') return null
+	return {
+		taskId: context.taskId,
+		connectionId: context.connectionId,
+		tabId: context.tabId,
+		actionType,
+		targetSummary: description.targetSummary,
+		contentSummary: content.summary,
+		content: content.display,
+		bindingValue: `${description.targetProof}\u001f${content.binding}`,
+	}
 }
 
 function boundedSummary(value: unknown, fallback: string): string {
@@ -336,6 +432,16 @@ function actionContent(action: string, payload: any): {
 	}
 	const value = Array.isArray(payload) && payload.length > 1 ? String(payload[1]) : ''
 	return { content: value || undefined, display: value || null, summary: value ? `${value.length} characters` : null, binding: JSON.stringify(payload ?? null) }
+}
+
+function isDiscordPageUrl(value: string): boolean {
+	try {
+		const url = new URL(value)
+		return url.protocol === 'https:' &&
+			(url.hostname === 'discord.com' || url.hostname.endsWith('.discord.com'))
+	} catch {
+		return false
+	}
 }
 
 /**

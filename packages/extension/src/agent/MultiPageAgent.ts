@@ -129,28 +129,9 @@ export class MultiPageAgent extends PageAgentCore {
 	constructor(config: MultiPageAgentConfig) {
 		// multi page controller
 		const tabsController = new TabsController()
-		const confirmationGate = Number.isInteger(config.targetTabId)
-			? new DiscordConfirmationGate()
-			: null
+		const confirmationGate = new DiscordConfirmationGate()
 		let activeTaskId = ''
 		let deactivateConfirmationGate: (() => void) | null = null
-		const pageController = new RemotePageController(tabsController, {
-			getSelectedUploadFile: config.getSelectedUploadFile,
-			discordConfirmation: confirmationGate && Number.isInteger(config.targetTabId)
-				? {
-					gate: confirmationGate,
-					getTaskContext: () => activeTaskId ? {
-						taskId: activeTaskId,
-						connectionId: typeof config.discordConnectionId === 'string'
-							? config.discordConnectionId
-							: null,
-						tabId: Number(config.targetTabId),
-					} : null,
-					onConfirmationRequired: emitDiscordConfirmationRequired,
-				}
-				: undefined,
-		})
-		const customTools = createTabTools(tabsController)
 		const targetBinding = Number.isInteger(config.targetTabId)
 			? new DiscordTaskTargetBinding({
 				discordConnectionId: typeof config.discordConnectionId === 'string'
@@ -159,6 +140,26 @@ export class MultiPageAgent extends PageAgentCore {
 				targetTabId: Number(config.targetTabId),
 			}, readDiscordTargetSnapshot)
 			: null
+		const pageController = new RemotePageController(tabsController, {
+			getSelectedUploadFile: config.getSelectedUploadFile,
+			discordConfirmation: {
+				gate: confirmationGate,
+				getTaskContext: () => activeTaskId
+					? {
+						taskId: activeTaskId,
+						connectionId: typeof config.discordConnectionId === 'string'
+							? config.discordConnectionId
+							: null,
+						tabId: Number.isInteger(config.targetTabId)
+							? Number(config.targetTabId)
+							: Number(tabsController.currentTabId),
+					}
+					: null,
+				onConfirmationRequired: emitDiscordConfirmationRequired,
+				assertTargetCurrent: targetBinding ? () => targetBinding.assertCurrent() : undefined,
+			},
+		})
+		const customTools = createTabTools(tabsController)
 
 		// system prompt - auto-detect language if not specified
 		const language = config.language ?? detectLanguage()
@@ -192,7 +193,7 @@ export class MultiPageAgent extends PageAgentCore {
 
 			onBeforeTask: async (agent) => {
 				activeTaskId = agent.taskId
-				if (confirmationGate) deactivateConfirmationGate = activateDiscordConfirmationGate(confirmationGate)
+				deactivateConfirmationGate = activateDiscordConfirmationGate(confirmationGate)
 				await targetBinding?.freeze()
 				await tabsController.init(agent.task, {
 					includeInitialTab,

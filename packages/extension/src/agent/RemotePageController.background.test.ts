@@ -7,6 +7,7 @@ function installChromeMock() {
 		executeScript: vi.fn().mockResolvedValue([{ result: 'Example title' }]),
 	}
 	const tabs = {
+		get: vi.fn().mockResolvedValue({ url: 'https://example.test/' }),
 		sendMessage: vi.fn().mockResolvedValue({ success: true, message: 'content response' }),
 	}
 	;(globalThis as any).chrome = { scripting, tabs }
@@ -67,6 +68,17 @@ describe('handlePageControlMessage execute_javascript', () => {
 			action: 'get_browser_state',
 			payload: {},
 		})
+	})
+
+	it('rejects the legacy direct JavaScript path on Discord before scripting execution', async () => {
+		const { scripting, tabs } = installChromeMock()
+		tabs.get.mockResolvedValueOnce({ url: 'https://discord.com/channels/1/2' })
+		await expect(dispatch('execute_javascript', { script: 'document.body.remove()' })).resolves.toEqual({
+			success: false,
+			message: 'PAGE_AGENT_CONFIRMATION_REQUIRED',
+			error: 'PAGE_AGENT_CONFIRMATION_REQUIRED',
+		})
+		expect(scripting.executeScript).not.toHaveBeenCalled()
 	})
 
 	it('does not log missing content-script receivers as extension errors', async () => {

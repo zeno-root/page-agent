@@ -26,13 +26,23 @@ export function handlePageControlMessage(
 	}
 
 	if (action === 'execute_javascript') {
-		runExecuteJavascriptWithPolicy(
-			() => executeJavascriptInTab(targetTabId, String(payload?.script || '')),
-			{
-				timeoutMs: Number(payload?.timeoutMs) || EXECUTE_JAVASCRIPT_TIMEOUT_MS,
-				maxLength: Number(payload?.maxLength) || EXECUTE_JAVASCRIPT_MAX_RESULT_LENGTH,
-			}
-		)
+		chrome.tabs.get(targetTabId)
+			.then((tab) => {
+				if (isDiscordUrl(tab.url)) {
+					return {
+						success: false,
+						message: 'PAGE_AGENT_CONFIRMATION_REQUIRED',
+						error: 'PAGE_AGENT_CONFIRMATION_REQUIRED',
+					}
+				}
+				return runExecuteJavascriptWithPolicy(
+					() => executeJavascriptInTab(targetTabId, String(payload?.script || '')),
+					{
+						timeoutMs: Number(payload?.timeoutMs) || EXECUTE_JAVASCRIPT_TIMEOUT_MS,
+						maxLength: Number(payload?.maxLength) || EXECUTE_JAVASCRIPT_MAX_RESULT_LENGTH,
+					}
+				)
+			})
 			.then((result) => sendResponse(result))
 			.catch((error) =>
 				sendResponse({
@@ -71,6 +81,17 @@ export function handlePageControlMessage(
 		})
 
 	return true // async response
+}
+
+function isDiscordUrl(value: unknown): boolean {
+	if (typeof value !== 'string') return false
+	try {
+		const url = new URL(value)
+		return url.protocol === 'https:' &&
+			(url.hostname === 'discord.com' || url.hostname.endsWith('.discord.com'))
+	} catch {
+		return false
+	}
 }
 
 function isMissingContentScriptReceiverError(error: unknown): boolean {

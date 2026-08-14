@@ -5,6 +5,8 @@ import { initPageController } from './RemotePageController.content'
 
 const pageControllerState = vi.hoisted(() => ({
 	instances: [] as { disposed: boolean }[],
+	clicks: 0,
+	targetElement: null as HTMLElement | null,
 	throwOnConstruct: false,
 	throwOnDispose: false,
 	rejectOnDispose: false,
@@ -14,6 +16,7 @@ const pageControllerState = vi.hoisted(() => ({
 vi.mock('@page-agent/page-controller', () => {
 	class PageController {
 		disposed = false
+		selectorMap = new Map<number, { ref: HTMLElement }>()
 
 		constructor() {
 			if (pageControllerState.throwOnConstruct) {
@@ -45,7 +48,15 @@ vi.mock('@page-agent/page-controller', () => {
 		}
 
 		async getBrowserState() {
-			return { url: 'https://example.test/', title: 'Example', header: '', content: '', footer: '' }
+			if (pageControllerState.targetElement) {
+				this.selectorMap.set(4, { ref: pageControllerState.targetElement })
+			}
+			return { url: location.href, title: 'Example', header: '', content: '[4]<button>Delete Message</button>', footer: '' }
+		}
+
+		async clickElement() {
+			pageControllerState.clicks += 1
+			return { success: true, message: 'clicked' }
 		}
 	}
 
@@ -92,6 +103,9 @@ describe('RemotePageController content script runtime guards', () => {
 		vi.useRealTimers()
 		delete (globalThis as any).chrome
 		pageControllerState.instances = []
+		pageControllerState.clicks = 0
+		pageControllerState.targetElement = null
+		;(window as any).happyDOM.setURL('https://example.test/')
 		pageControllerState.throwOnConstruct = false
 		pageControllerState.throwOnDispose = false
 		pageControllerState.rejectOnDispose = false
@@ -136,9 +150,63 @@ describe('RemotePageController content script runtime guards', () => {
 		await vi.waitFor(() => {
 			expect(sendResponse).toHaveBeenCalledWith(expect.objectContaining({
 				success: true,
-				targetSummary: 'click_element element 4',
+				targetSummary: '[4]<button>Delete Message</button>',
+				targetProof: expect.any(String),
 			}))
 		})
+	})
+
+	it('rejects bare Discord mutations and atomically rejects a DOM target swap/replay', async () => {
+		;(window as any).happyDOM.setURL('https://discord.com/channels/1/2')
+		pageControllerState.targetElement = document.createElement('button')
+		const chromeMock = installChromeMock()
+		initPageController()
+
+		const bareResponse = vi.fn()
+		chromeMock.listener?.({ type: 'PAGE_CONTROL', action: 'click_element', payload: [4] }, {}, bareResponse)
+		expect(bareResponse).toHaveBeenCalledWith({
+			success: false, error: 'PAGE_AGENT_CONFIRMATION_REQUIRED',
+		})
+		expect(pageControllerState.clicks).toBe(0)
+
+		const describeResponse = vi.fn()
+		chromeMock.listener?.({
+			type: 'PAGE_CONTROL', action: 'describe_discord_action',
+			payload: { action: 'click_element', payload: [4] },
+		}, {}, describeResponse)
+		await vi.waitFor(() => expect(describeResponse).toHaveBeenCalled())
+		const proof = describeResponse.mock.calls[0][0].targetProof
+
+		pageControllerState.targetElement = document.createElement('button')
+		const swappedResponse = vi.fn()
+		chromeMock.listener?.({ type: 'PAGE_CONTROL', action: 'execute_discord_confirmed_action', payload: {
+			action: 'click_element', payload: [4], confirmationId: 'confirmation-1', targetProof: proof,
+		} }, {}, swappedResponse)
+		await vi.waitFor(() => expect(swappedResponse).toHaveBeenCalledWith(expect.objectContaining({
+			success: false, error: 'PAGE_AGENT_CONFIRMATION_TARGET_CHANGED',
+		})))
+		expect(pageControllerState.clicks).toBe(0)
+
+		const currentDescription = vi.fn()
+		chromeMock.listener?.({
+			type: 'PAGE_CONTROL', action: 'describe_discord_action',
+			payload: { action: 'click_element', payload: [4] },
+		}, {}, currentDescription)
+		await vi.waitFor(() => expect(currentDescription).toHaveBeenCalled())
+		const currentProof = currentDescription.mock.calls[0][0].targetProof
+		const confirmedMessage = { type: 'PAGE_CONTROL', action: 'execute_discord_confirmed_action', payload: {
+			action: 'click_element', payload: [4], confirmationId: 'confirmation-2', targetProof: currentProof,
+		} }
+		const successResponse = vi.fn()
+		chromeMock.listener?.(confirmedMessage, {}, successResponse)
+		await vi.waitFor(() => expect(successResponse).toHaveBeenCalledWith({ success: true, message: 'clicked' }))
+		expect(pageControllerState.clicks).toBe(1)
+		const replayResponse = vi.fn()
+		chromeMock.listener?.(confirmedMessage, {}, replayResponse)
+		await vi.waitFor(() => expect(replayResponse).toHaveBeenCalledWith(expect.objectContaining({
+			success: false, error: 'PAGE_AGENT_CONFIRMATION_EXPIRED',
+		})))
+		expect(pageControllerState.clicks).toBe(1)
 	})
 
 	it('swallows context invalidation while disposing a stale page controller', async () => {

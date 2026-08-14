@@ -14,6 +14,8 @@ export function initPageController() {
 	let pageController: PageController | null = null
 	let intervalID: number | null = null
 	let stopped = false
+	const discordActionProofs = createDiscordActionProofRegistry()
+	const consumedConfirmationIds = new Set<string>()
 
 	function stopContentRuntime() {
 		stopped = true
@@ -147,10 +149,26 @@ export function initPageController() {
 			const { action, payload } = message
 			const methodName = getMethodName(action)
 			const pc = getPC() as any
+			if (isDiscordLocation() && DISCORD_MUTATION_ACTIONS.has(action)) {
+				sendContentError(sendResponse, 'PAGE_AGENT_CONFIRMATION_REQUIRED')
+				return true
+			}
 
 			switch (action) {
+				case 'revoke_discord_action_proof':
+					sendResponse({
+						success: discordActionProofs.revoke(String(payload?.targetProof || '')),
+					})
+					break
 				case 'describe_discord_action':
-					describeDiscordAction(pc, payload)
+					describeDiscordAction(pc, payload, discordActionProofs.issue)
+						.then((result) => sendResponse(result))
+						.catch((error: unknown) => handleContentError(error, sendResponse, stopContentRuntime))
+					break
+				case 'execute_discord_confirmed_action':
+					executeDiscordConfirmedAction(
+						pc, payload, discordActionProofs, consumedConfirmationIds
+					)
 						.then((result) => sendResponse(result))
 						.catch((error: unknown) => handleContentError(error, sendResponse, stopContentRuntime))
 					break
@@ -200,14 +218,18 @@ export function initPageController() {
 
 async function describeDiscordAction(
 	pageController: { getBrowserState(): Promise<{ content?: string }> },
-	request: unknown
-): Promise<{ success: true; targetSummary: string; adapterIntent: string | null; adapterRisk: string | null }> {
+	request: unknown,
+	issueProof: (element: Element, action: string, payload: unknown) => string
+): Promise<{ success: true; targetSummary: string; targetProof: string; adapterIntent: string | null; adapterRisk: string | null }> {
 	const action = typeof (request as any)?.action === 'string' ? (request as any).action : ''
 	const payload = (request as any)?.payload
 	let targetSummary = action
+	let targetElement: Element = document.documentElement
 	if (['click_element', 'input_text', 'select_option', 'upload_file'].includes(action)) {
 		const index = Number(payload?.[0])
 		const state = await pageController.getBrowserState()
+		const indexedElement = (pageController as any)?.selectorMap?.get(index)?.ref
+		if (indexedElement instanceof Element) targetElement = indexedElement
 		const line = (state.content ?? '')
 			.split('\n')
 			.find((candidate) => new RegExp(`^\\*?\\[${index}\\](?:<|\\s|$)`).test(candidate.trim()))
@@ -215,6 +237,7 @@ async function describeDiscordAction(
 	} else if (action === 'press_key') {
 		const active = document.activeElement
 		if (active instanceof HTMLElement) {
+			targetElement = active
 			targetSummary = [
 				active.getAttribute('aria-label'), active.getAttribute('placeholder'),
 				active.getAttribute('role'), active.textContent,
@@ -235,7 +258,128 @@ async function describeDiscordAction(
 		targetSummary: stripControlCharacters(targetSummary).slice(0, 512),
 		adapterIntent,
 		adapterRisk,
+		targetProof: issueProof(targetElement, action, payload),
 	}
+}
+
+const DISCORD_MUTATION_ACTIONS = new Set([
+	'click_element', 'input_text', 'press_key', 'select_option', 'upload_file', 'execute_javascript',
+])
+
+async function executeDiscordConfirmedAction(
+	pageController: any,
+	request: unknown,
+	proofRegistry: ReturnType<typeof createDiscordActionProofRegistry>,
+	consumedConfirmationIds: Set<string>
+): Promise<unknown> {
+	if (!isExactConfirmedActionRequest(request)) throw confirmationContentError('PAGE_AGENT_CONFIRMATION_TARGET_CHANGED')
+	if (consumedConfirmationIds.has(request.confirmationId)) {
+		throw confirmationContentError('PAGE_AGENT_CONFIRMATION_EXPIRED')
+	}
+	const current = await describeDiscordAction(pageController, {
+		action: request.action,
+		payload: request.payload,
+	}, proofRegistry.issue)
+	if (!constantTimeEqual(current.targetProof, request.targetProof)) {
+		proofRegistry.revoke(request.targetProof)
+		proofRegistry.revoke(current.targetProof)
+		consumedConfirmationIds.add(request.confirmationId)
+		throw confirmationContentError('PAGE_AGENT_CONFIRMATION_TARGET_CHANGED')
+	}
+	if (!proofRegistry.consume(request.targetProof, request.action, request.payload)) {
+		throw confirmationContentError('PAGE_AGENT_CONFIRMATION_TARGET_CHANGED')
+	}
+	consumedConfirmationIds.add(request.confirmationId)
+	if (request.action === 'execute_javascript') {
+		return runExecuteJavascriptWithPolicy(
+			() => pageController.executeJavascript(String(request.payload?.script || '')),
+			{
+				timeoutMs: Number(request.payload?.timeoutMs) || EXECUTE_JAVASCRIPT_TIMEOUT_MS,
+				maxLength: Number(request.payload?.maxLength) || EXECUTE_JAVASCRIPT_MAX_RESULT_LENGTH,
+			}
+		)
+	}
+	return pageController[getMethodName(request.action)](...(request.payload || []))
+}
+
+function createDiscordActionProofRegistry() {
+	const byElement = new WeakMap<Element, Map<string, string>>()
+	const byProof = new Map<string, {
+		canonical: string; expiresAt: number; elementProofs: Map<string, string>; key: string
+	}>()
+	const canonical = (action: string, payload: unknown) => JSON.stringify([action, payload])
+	return {
+		issue: (element: Element, action: string, payload: unknown): string => {
+			const key = canonical(action, payload)
+			let elementProofs = byElement.get(element)
+			if (!elementProofs) {
+				elementProofs = new Map()
+				byElement.set(element, elementProofs)
+			}
+			const existing = elementProofs.get(key)
+			if (existing && (byProof.get(existing)?.expiresAt ?? 0) > Date.now()) return existing
+			const proof = crypto.randomUUID()
+			elementProofs.set(key, proof)
+			byProof.set(proof, {
+				canonical: key, expiresAt: Date.now() + 60_000, elementProofs, key,
+			})
+			setTimeout(() => {
+				const record = byProof.get(proof)
+				if (record && record.expiresAt <= Date.now()) {
+					record.elementProofs.delete(record.key)
+					byProof.delete(proof)
+				}
+			}, 60_000)
+			return proof
+		},
+		consume: (proof: string, action: string, payload: unknown): boolean => {
+			const record = byProof.get(proof)
+			byProof.delete(proof)
+			record?.elementProofs.delete(record.key)
+			return Boolean(
+				record && record.expiresAt > Date.now() &&
+				constantTimeEqual(record.canonical, canonical(action, payload))
+			)
+		},
+		revoke: (proof: string): boolean => {
+			const record = byProof.get(proof)
+			if (!record) return false
+			record.elementProofs.delete(record.key)
+			byProof.delete(proof)
+			return true
+		},
+	}
+}
+
+function isExactConfirmedActionRequest(value: unknown): value is {
+	action: string; payload: any; confirmationId: string; targetProof: string
+} {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+	const record = value as Record<string, unknown>
+	return Object.keys(record).sort().join('\n') === ['action', 'confirmationId', 'payload', 'targetProof'].join('\n') &&
+		DISCORD_MUTATION_ACTIONS.has(String(record.action)) &&
+		typeof record.confirmationId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(record.confirmationId) &&
+		typeof record.targetProof === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(record.targetProof)
+}
+
+function isDiscordLocation(): boolean {
+	return location.protocol === 'https:' &&
+		(location.hostname === 'discord.com' || location.hostname.endsWith('.discord.com'))
+}
+
+function constantTimeEqual(left: string, right: string): boolean {
+	const length = Math.max(left.length, right.length)
+	let mismatch = left.length ^ right.length
+	for (let index = 0; index < length; index += 1) {
+		mismatch |= (left.charCodeAt(index) || 0) ^ (right.charCodeAt(index) || 0)
+	}
+	return mismatch === 0
+}
+
+function confirmationContentError(code: string): Error & { code: string } {
+	const error = new Error(code) as Error & { code: string }
+	error.code = code
+	return error
 }
 
 function stripControlCharacters(value: string): string {
