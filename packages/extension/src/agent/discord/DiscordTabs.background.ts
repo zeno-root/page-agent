@@ -49,13 +49,25 @@ export async function scanDiscordTabs(
 	return Promise.all(eligibleTabs.map((tab) => observeTab(browserApi, tab)))
 }
 
+export async function getDiscordTabSnapshot(
+	browserApi: DiscordBrowserApi,
+	tabId: number
+): Promise<DiscordObservedIdentity | null> {
+	const queriedTabs = await browserApi.tabs.query({ url: DISCORD_URL_PATTERNS })
+	const tab = queriedTabs.find(
+		(candidate): candidate is DiscordBrowserTab & { id: number; windowId: number } =>
+			candidate.id === tabId && hasTabCoordinates(candidate) && isDiscordUrl(candidate.url)
+	)
+	return tab ? observeTab(browserApi, tab) : null
+}
+
 export function handleDiscordTabsScanMessage(
 	message: unknown,
 	sender: DiscordRuntimeSender,
 	sendResponse: (response: unknown) => void,
 	browserApi: DiscordBrowserApi
 ): true | undefined {
-	if (!isScanMessage(message)) return
+	if (!isScanMessage(message) && !isTargetSnapshotMessage(message)) return
 	const senderHref = sender.tab?.url ?? sender.url
 	if (!senderHref || !isTrustedIndofunAigcOrigin(senderHref)) {
 		Promise.resolve().then(() =>
@@ -64,8 +76,15 @@ export function handleDiscordTabsScanMessage(
 		return true
 	}
 
-	scanDiscordTabs(browserApi, message.tabScope)
-		.then((tabs) => sendResponse({ success: true, tabs }))
+	const operation = message.type === 'DISCORD_TABS_SCAN_V1'
+		? scanDiscordTabs(browserApi, message.tabScope).then((tabs) => ({ success: true, tabs }))
+		: getDiscordTabSnapshot(browserApi, message.tabId).then((snapshot) => (
+			snapshot
+				? { success: true, snapshot }
+				: { success: false, error: 'DISCORD_TAB_NOT_FOUND' }
+		))
+	operation
+		.then(sendResponse)
 		.catch(() => sendResponse({ success: false, error: 'DISCORD_TAB_SCAN_FAILED' }))
 	return true
 }
@@ -179,6 +198,18 @@ function isScanMessage(
 		isRecord(value) &&
 		value.type === 'DISCORD_TABS_SCAN_V1' &&
 		(value.tabScope === 'current-window' || value.tabScope === 'all-windows')
+	)
+}
+
+function isTargetSnapshotMessage(
+	value: unknown
+): value is { type: 'DISCORD_TARGET_SNAPSHOT_V1'; tabId: number } {
+	return (
+		isRecord(value) &&
+		Object.keys(value).sort().join('\n') === ['tabId', 'type'].join('\n') &&
+		value.type === 'DISCORD_TARGET_SNAPSHOT_V1' &&
+		Number.isSafeInteger(value.tabId) &&
+		Number(value.tabId) > 0
 	)
 }
 

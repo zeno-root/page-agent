@@ -5,6 +5,7 @@ import ts from 'typescript'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
+	getDiscordTabSnapshot,
 	handleDiscordTabsScanMessage,
 	scanDiscordTabs,
 } from './DiscordTabs.background'
@@ -276,7 +277,41 @@ describe('scanDiscordTabs', () => {
 	})
 })
 
+describe('getDiscordTabSnapshot', () => {
+	it('observes only the requested HTTPS Discord tab and returns null after it closes', async () => {
+		const api = browserApi({
+			tabs: [
+				{ id: 42, windowId: 7, url: 'https://discord.com/channels/1/2' },
+				{ id: 43, windowId: 7, url: 'https://example.test/' },
+			],
+		})
+
+		await expect(getDiscordTabSnapshot(api, 42)).resolves.toEqual(
+			expect.objectContaining({ tabId: 42, origin: 'https://discord.com' })
+		)
+		await expect(getDiscordTabSnapshot(api, 99)).resolves.toBeNull()
+		expect(api.tabs.sendMessage).toHaveBeenCalledTimes(1)
+	})
+})
+
 describe('Discord scan message contract', () => {
+	it('returns a bounded snapshot for a target request from a trusted AIGC tab', async () => {
+		const api = browserApi({
+			tabs: [{ id: 42, windowId: 7, url: 'https://discord.com/channels/1/2' }],
+		})
+		const response = vi.fn()
+
+		expect(handleDiscordTabsScanMessage(
+			{ type: 'DISCORD_TARGET_SNAPSHOT_V1', tabId: 42 },
+			{ tab: { url: 'https://indofun.ai/page-agent' } },
+			response,
+			api
+		)).toBe(true)
+		await vi.waitFor(() => expect(response).toHaveBeenCalledWith({
+			success: true,
+			snapshot: expect.objectContaining({ tabId: 42, origin: 'https://discord.com' }),
+		}))
+	})
 	it('responds asynchronously only to a V1 request from a trusted AIGC tab', async () => {
 		const api = browserApi({
 			tabs: [{ id: 71, windowId: 7, url: 'https://discord.com/channels/1/2' }],

@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
-import { createDiscordBridgeApi, createDiscordBridgeContentMessageHandler } from '../pageBridgeAuth'
+import {
+	buildPageAgentExecuteConfig,
+	createDiscordBridgeApi,
+	createDiscordBridgeContentMessageHandler,
+} from '../pageBridgeAuth'
 
 const SCAN_RESULT = {
 	tabId: 42,
@@ -46,6 +50,39 @@ function createWindowHarness() {
 }
 
 describe('Discord page bridge', () => {
+	it('builds an allowlisted task config with only frozen Discord identifiers', () => {
+		expect(buildPageAgentExecuteConfig({
+			baseURL: 'https://indofun.ai/api/page-agent/llm-proxy',
+			model: 'server-configured',
+			apiKey: 'existing-page-agent-key',
+			discordConnectionId: 'dc_conn_1',
+			targetTabId: 42,
+			email: 'private@example.test',
+			discordToken: 'forbidden',
+			matchStatus: 'matched',
+		})).toEqual({
+			baseURL: 'https://indofun.ai/api/page-agent/llm-proxy',
+			model: 'server-configured',
+			apiKey: 'existing-page-agent-key',
+			discordConnectionId: 'dc_conn_1',
+			targetTabId: 42,
+			systemInstruction: undefined,
+			includeInitialTab: undefined,
+			experimentalIncludeAllTabs: undefined,
+			appearance: undefined,
+		})
+	})
+
+	it('drops malformed target identifiers before crossing into the extension agent', () => {
+		const config = buildPageAgentExecuteConfig({
+			baseURL: 'https://indofun.ai/api/page-agent/llm-proxy',
+			model: 'server-configured',
+			discordConnectionId: 'bad@example.test',
+			targetTabId: -1,
+		})
+		expect(config.discordConnectionId).toBeNull()
+		expect(config.targetTabId).toBeUndefined()
+	})
 	it('rejects an unanswered scan at a bounded timeout and removes its response listener', async () => {
 		const harness = createWindowHarness()
 		let timeoutCallback: (() => void) | null = null
@@ -76,17 +113,14 @@ describe('Discord page bridge', () => {
 		expect(clearedTimeouts).toBe(1)
 	})
 
-	it('declares only the end-to-end scan capability and rejects future methods explicitly', async () => {
+	it('declares scan and target only while confirmation remains unsupported', async () => {
 		const harness = createWindowHarness()
 		const api = createDiscordBridgeApi(harness.windowRef, 'https://indofun.ai', () => 1)
 
 		expect(api.capabilities).toContain('discordScanV1')
-		expect(api.capabilities).not.toContain('discordTargetV1')
+		expect(api.capabilities).toContain('discordTargetV1')
 		expect(api.capabilities).not.toContain('discordConfirmV1')
 		for (const operation of [
-			() => api.getDiscordTabSnapshot({ tabId: 42 }),
-			() => api.selectDiscordTarget({ tabId: 42, connectionId: 'connection-1' }),
-			() => api.clearDiscordTarget(),
 			() => api.confirmDiscordAction({ confirmationId: 'confirmation-1' }),
 			() => api.rejectDiscordAction({ confirmationId: 'confirmation-1' }),
 		]) {
@@ -95,6 +129,53 @@ describe('Discord page bridge', () => {
 			})
 		}
 		expect(harness.posts).toEqual([])
+	})
+
+	it('correlates snapshot, select, and clear through the existing page bridge', async () => {
+		const harness = createWindowHarness()
+		let nextId = 20
+		const api = createDiscordBridgeApi(harness.windowRef, 'https://indofun.ai', () => nextId++)
+
+		const snapshot = api.getDiscordTabSnapshot({ tabId: 42 })
+		harness.emit({
+			source: harness.windowRef,
+			origin: 'https://indofun.ai',
+			data: {
+				channel: 'PAGE_AGENT_EXT_RESPONSE', id: 20,
+				action: 'DISCORD_SNAPSHOT_V1_RESULT', payload: SCAN_RESULT,
+			},
+		})
+		await expect(snapshot).resolves.toEqual(SCAN_RESULT)
+
+		const select = api.selectDiscordTarget({ tabId: 42, connectionId: 'connection-1' })
+		harness.emit({
+			source: harness.windowRef,
+			origin: 'https://indofun.ai',
+			data: {
+				channel: 'PAGE_AGENT_EXT_RESPONSE', id: 21,
+				action: 'DISCORD_TARGET_V1_RESULT', payload: { selected: true },
+			},
+		})
+		await expect(select).resolves.toEqual({ selected: true })
+
+		const clear = api.clearDiscordTarget()
+		harness.emit({
+			source: harness.windowRef,
+			origin: 'https://indofun.ai',
+			data: {
+				channel: 'PAGE_AGENT_EXT_RESPONSE', id: 22,
+				action: 'DISCORD_TARGET_CLEAR_V1_RESULT', payload: { cleared: true },
+			},
+		})
+		await expect(clear).resolves.toEqual({ cleared: true })
+		expect(harness.posts.map(({ message }: any) => message)).toEqual([
+			expect.objectContaining({ action: 'DISCORD_SNAPSHOT_V1', payload: { tabId: 42 } }),
+			expect.objectContaining({
+				action: 'DISCORD_TARGET_V1',
+				payload: { tabId: 42, connectionId: 'connection-1' },
+			}),
+			expect.objectContaining({ action: 'DISCORD_TARGET_CLEAR_V1', payload: {} }),
+		])
 	})
 
 	it('correlates scan responses by window source, exact origin, and request id', async () => {
@@ -170,6 +251,38 @@ describe('Discord page bridge', () => {
 			},
 		])
 		expect(Object.keys(SCAN_RESULT)).toHaveLength(14)
+	})
+
+	it('validates a target through the runtime without returning connection identity data', async () => {
+		const windowRef = {}
+		const runtimeMessages: unknown[] = []
+		const pageResponses: unknown[] = []
+		const handler = createDiscordBridgeContentMessageHandler({
+			href: 'https://indofun.ai/page-agent',
+			origin: 'https://indofun.ai',
+			windowRef,
+			sendRuntimeMessage: async (message) => {
+				runtimeMessages.push(message)
+				return { success: true, snapshot: SCAN_RESULT }
+			},
+			postPageResponse: (message) => pageResponses.push(message),
+		})
+
+		await handler({
+			source: windowRef,
+			origin: 'https://indofun.ai',
+			data: {
+				channel: 'PAGE_AGENT_EXT_REQUEST', id: 30, action: 'DISCORD_TARGET_V1',
+				payload: { tabId: 42, connectionId: 'dc_conn_private' },
+			},
+		})
+
+		expect(runtimeMessages).toEqual([{ type: 'DISCORD_TARGET_SNAPSHOT_V1', tabId: 42 }])
+		expect(pageResponses).toEqual([{
+			channel: 'PAGE_AGENT_EXT_RESPONSE', id: 30,
+			action: 'DISCORD_TARGET_V1_RESULT', payload: { selected: true },
+		}])
+		expect(JSON.stringify(pageResponses)).not.toContain('dc_conn_private')
 	})
 
 	it('does not forward trusted-page messages with a foreign source or mismatched origin', async () => {

@@ -103,6 +103,36 @@ describe('TabsController', () => {
 		expect(set).toHaveBeenLastCalledWith({ currentTabId: 8 })
 	})
 
+	it('tracks only a frozen cross-window target and rejects switching away from it', async () => {
+		const { sendMessage } = installChromeMock({ storedCurrentTabId: 8 })
+		;(sendMessage as any).mockImplementation(async (message: any) => {
+			switch (message.action) {
+				case 'get_tab_info':
+					return {
+						id: 42,
+						windowId: 7,
+						url: 'https://discord.com/channels/1/2',
+						title: 'Discord',
+						status: 'complete',
+					}
+				case 'create_tab_group': return { success: true, groupId: 4 }
+				case 'update_tab_group': return { success: true }
+				default: return { success: true }
+			}
+		})
+		const controller = new TabsController()
+
+		await controller.init('inspect Discord', { targetTabId: 42 })
+
+		expect(controller.currentTabId).toBe(42)
+		expect(await controller.listTabs()).toEqual([
+			expect.objectContaining({ id: 42, windowId: 7, isCurrent: true }),
+		])
+		await expect(controller.switchToTab(8)).rejects.toMatchObject({
+			code: 'DISCORD_TARGET_CHANGED',
+		})
+	})
+
 	it('backs off reconnects and refreshes tracked tabs after tab event port disconnect', async () => {
 		vi.useFakeTimers()
 		const { ports, set, setWindowTabs } = installChromeMock()

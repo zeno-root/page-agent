@@ -1,6 +1,6 @@
 import type { AgentActivity, AgentStatus, ExecutionResult, HistoricalEvent } from '@page-agent/core'
 
-import { createDiscordBridgeApi } from '@/agent/pageBridgeAuth'
+import { buildPageAgentExecuteConfig, createDiscordBridgeApi } from '@/agent/pageBridgeAuth'
 
 export type Execute = (task: string, config: ExecuteConfig) => Promise<ExecutionResult>
 
@@ -15,6 +15,8 @@ export interface ExecuteConfig {
 	baseURL: string
 	model: string
 	apiKey?: string
+	discordConnectionId?: string | null
+	targetTabId?: number
 
 	/**
 	 * Global system-level instructions for the agent.
@@ -104,15 +106,7 @@ export default defineUnlistedScript(() => {
 				action: 'execute',
 				payload: {
 					task,
-					config: {
-						baseURL: config.baseURL,
-						model: config.model,
-						apiKey: config.apiKey,
-						systemInstruction: config.systemInstruction,
-						includeInitialTab: config.includeInitialTab,
-						experimentalIncludeAllTabs: config.experimentalIncludeAllTabs,
-						appearance: config.appearance,
-					},
+					config: buildPageAgentExecuteConfig(config as unknown as Record<string, any>),
 				},
 			},
 			targetOrigin

@@ -18,6 +18,98 @@ interface MultiPageAgentConfig extends AgentConfig {
 	experimentalIncludeAllTabs?: boolean
 	enableJavascriptExecution?: boolean
 	getSelectedUploadFile?: () => UploadFilePayload | null
+	discordConnectionId?: string | null
+	targetTabId?: number
+}
+
+export interface DiscordTaskContext {
+	discordConnectionId: string | null
+	targetTabId: number
+}
+
+interface DiscordTargetSnapshot {
+	tabId: number
+	origin: string
+	username?: string | null
+	avatarUrl?: string | null
+	loginState?: string
+}
+
+type DiscordSnapshotReader = (tabId: number) => Promise<DiscordTargetSnapshot | null>
+
+export class DiscordTaskTargetBinding {
+	readonly context: DiscordTaskContext
+	private frozenSnapshot: DiscordTargetSnapshot | null = null
+
+	constructor(context: DiscordTaskContext, private readonly getSnapshot: DiscordSnapshotReader) {
+		this.context = Object.freeze({
+			discordConnectionId: context.discordConnectionId,
+			targetTabId: context.targetTabId,
+		})
+	}
+
+	async freeze(): Promise<void> {
+		const snapshot = await this.getSnapshot(this.context.targetTabId)
+		if (!isValidDiscordTargetSnapshot(snapshot, this.context.targetTabId)) throw targetChangedError()
+		this.frozenSnapshot = { ...snapshot }
+	}
+
+	async assertCurrent(): Promise<void> {
+		if (!this.frozenSnapshot) throw targetChangedError()
+		const current = await this.getSnapshot(this.context.targetTabId)
+		if (!isValidDiscordTargetSnapshot(current, this.context.targetTabId)) throw targetChangedError()
+		for (const key of ['tabId', 'origin', 'username', 'avatarUrl', 'loginState'] as const) {
+			if (targetIdentityValue(current, key) !== targetIdentityValue(this.frozenSnapshot, key)) {
+				throw targetChangedError()
+			}
+		}
+	}
+}
+
+function targetIdentityValue(
+	snapshot: DiscordTargetSnapshot,
+	key: 'tabId' | 'origin' | 'username' | 'avatarUrl' | 'loginState'
+): string | number | null {
+	const value = snapshot[key]
+	if (key === 'username') return typeof value === 'string' ? value.trim().toLowerCase() : null
+	if (key === 'avatarUrl' && typeof value === 'string') {
+		try {
+			const url = new URL(value)
+			return `${url.origin}${url.pathname}`
+		} catch {
+			return null
+		}
+	}
+	return value ?? null
+}
+
+function isValidDiscordTargetSnapshot(
+	snapshot: DiscordTargetSnapshot | null,
+	tabId: number
+): snapshot is DiscordTargetSnapshot {
+	if (!snapshot || snapshot.tabId !== tabId) return false
+	try {
+		const origin = new URL(snapshot.origin)
+		return origin.origin === snapshot.origin && origin.protocol === 'https:' &&
+			(origin.hostname === 'discord.com' || origin.hostname.endsWith('.discord.com'))
+	} catch {
+		return false
+	}
+}
+
+function targetChangedError(): Error & { code: string } {
+	const error = new Error('DISCORD_TARGET_CHANGED') as Error & { code: string }
+	error.code = 'DISCORD_TARGET_CHANGED'
+	return error
+}
+
+async function readDiscordTargetSnapshot(tabId: number): Promise<DiscordTargetSnapshot | null> {
+	try {
+		const response = await chrome.runtime.sendMessage({ type: 'DISCORD_TARGET_SNAPSHOT_V1', tabId })
+		return response?.success === true ? response.snapshot : null
+	} catch {
+		return null
+	}
 }
 
 /**
@@ -33,6 +125,14 @@ export class MultiPageAgent extends PageAgentCore {
 			getSelectedUploadFile: config.getSelectedUploadFile,
 		})
 		const customTools = createTabTools(tabsController)
+		const targetBinding = Number.isInteger(config.targetTabId)
+			? new DiscordTaskTargetBinding({
+				discordConnectionId: typeof config.discordConnectionId === 'string'
+					? config.discordConnectionId
+					: null,
+				targetTabId: Number(config.targetTabId),
+			}, readDiscordTargetSnapshot)
+			: null
 
 		// system prompt - auto-detect language if not specified
 		const language = config.language ?? detectLanguage()
@@ -65,7 +165,12 @@ export class MultiPageAgent extends PageAgentCore {
 			customSystemPrompt: systemPrompt,
 
 			onBeforeTask: async (agent) => {
-				await tabsController.init(agent.task, { includeInitialTab, experimentalIncludeAllTabs })
+				await targetBinding?.freeze()
+				await tabsController.init(agent.task, {
+					includeInitialTab,
+					experimentalIncludeAllTabs,
+					targetTabId: targetBinding?.context.targetTabId,
+				})
 				const selectedUploadFile = config.getSelectedUploadFile?.()
 				if (selectedUploadFile) {
 					agent.pushObservation(
@@ -75,6 +180,10 @@ export class MultiPageAgent extends PageAgentCore {
 			},
 
 			onBeforeStep: async (agent) => {
+				await targetBinding?.assertCurrent()
+				if (targetBinding && tabsController.currentTabId !== targetBinding.context.targetTabId) {
+					throw targetChangedError()
+				}
 				if (!tabsController.currentTabId) return
 				// make sure the current tab is loaded before the step starts
 				await tabsController.waitUntilTabLoaded(tabsController.currentTabId!)

@@ -63,7 +63,7 @@ interface DiscordTabInput {
 }
 
 interface DiscordTargetInput extends DiscordTabInput {
-	connectionId: string
+	connectionId: string | null
 }
 
 interface DiscordConfirmationInput {
@@ -74,6 +74,24 @@ interface DiscordBridgeRequestOptions {
 	requestTimeoutMs?: number
 	setTimeout?: (callback: () => void, delay: number) => unknown
 	clearTimeout?: (id: unknown) => void
+}
+
+export function buildPageAgentExecuteConfig(config: Record<string, any>) {
+	return {
+		baseURL: config.baseURL,
+		model: config.model,
+		apiKey: config.apiKey,
+		discordConnectionId: isBoundedIdentifier(config.discordConnectionId)
+			? config.discordConnectionId
+			: null,
+		targetTabId: Number.isSafeInteger(config.targetTabId) && config.targetTabId > 0
+			? config.targetTabId
+			: undefined,
+		systemInstruction: config.systemInstruction,
+		includeInitialTab: config.includeInitialTab,
+		experimentalIncludeAllTabs: config.experimentalIncludeAllTabs,
+		appearance: config.appearance,
+	}
 }
 
 export function createDiscordBridgeApi(
@@ -92,7 +110,7 @@ export function createDiscordBridgeApi(
 		requestOptions.setTimeout ?? ((callback, delay) => globalThis.setTimeout(callback, delay))
 	const clearRequestTimeout =
 		requestOptions.clearTimeout ?? ((id) => globalThis.clearTimeout(id as ReturnType<typeof setTimeout>))
-	const unsupported = (capability: 'discordTargetV1' | 'discordConfirmV1') => {
+	const unsupported = (capability: 'discordConfirmV1') => {
 		const error = new Error(`${capability} is not available in this extension version`) as Error & {
 			code: string
 			capability: string
@@ -103,7 +121,7 @@ export function createDiscordBridgeApi(
 	}
 
 	return Object.freeze({
-		capabilities: Object.freeze(['discordScanV1'] as const),
+		capabilities: Object.freeze(['discordScanV1', 'discordTargetV1'] as const),
 		scanDiscordTabs(input: DiscordScanInput) {
 			const payload = validateScanInput(input)
 			if (!payload) return Promise.reject(new TypeError('Invalid Discord scan request'))
@@ -116,16 +134,25 @@ export function createDiscordBridgeApi(
 		getDiscordTabSnapshot(input: DiscordTabInput) {
 			if (!validateTabInput(input))
 				return Promise.reject(new TypeError('Invalid Discord tab request'))
-			return unsupported('discordTargetV1')
+			return requestDiscordOperation(
+				windowRef, targetOrigin, nextId(), 'DISCORD_SNAPSHOT_V1', input,
+				isDiscordScanResult, { requestTimeoutMs, setTimeout: setRequestTimeout, clearTimeout: clearRequestTimeout }
+			)
 		},
 		selectDiscordTarget(input: DiscordTargetInput) {
 			if (!validateTargetInput(input)) {
 				return Promise.reject(new TypeError('Invalid Discord target request'))
 			}
-			return unsupported('discordTargetV1')
+			return requestDiscordOperation(
+				windowRef, targetOrigin, nextId(), 'DISCORD_TARGET_V1', input,
+				isSelectedResponse, { requestTimeoutMs, setTimeout: setRequestTimeout, clearTimeout: clearRequestTimeout }
+			)
 		},
 		clearDiscordTarget() {
-			return unsupported('discordTargetV1')
+			return requestDiscordOperation(
+				windowRef, targetOrigin, nextId(), 'DISCORD_TARGET_CLEAR_V1', {},
+				isClearedResponse, { requestTimeoutMs, setTimeout: setRequestTimeout, clearTimeout: clearRequestTimeout }
+			)
 		},
 		confirmDiscordAction(input: DiscordConfirmationInput) {
 			if (!validateConfirmationInput(input)) {
@@ -161,7 +188,7 @@ export function createDiscordBridgeContentMessageHandler({
 		const request = requestEnvelope(event.data)
 		if (!request) return
 
-		if (request.action !== 'DISCORD_SCAN_V1') {
+		if (request.action === 'DISCORD_CONFIRM_V1' || request.action === 'DISCORD_REJECT_V1') {
 			const validFutureRequest = validateFutureRequest(request.action, request.payload)
 			postPageResponse(
 				bridgeErrorResponse(
@@ -175,8 +202,27 @@ export function createDiscordBridgeContentMessageHandler({
 			return
 		}
 
-		const scanInput = validateScanInput(request.payload)
-		if (!scanInput) {
+		if (request.action === 'DISCORD_TARGET_CLEAR_V1') {
+			if (!validateFutureRequest(request.action, request.payload)) {
+				postPageResponse(bridgeErrorResponse(request.id, request.action, 'DISCORD_BRIDGE_INVALID_REQUEST'))
+				return
+			}
+			postPageResponse({
+				channel: 'PAGE_AGENT_EXT_RESPONSE', id: request.id,
+				action: `${request.action}_RESULT`, payload: { cleared: true },
+			})
+			return
+		}
+
+		const scanInput = request.action === 'DISCORD_SCAN_V1'
+			? validateScanInput(request.payload)
+			: null
+		const tabInput = request.action === 'DISCORD_SNAPSHOT_V1'
+			? (validateTabInput(request.payload) ? request.payload : null)
+			: request.action === 'DISCORD_TARGET_V1'
+				? (validateTargetInput(request.payload) ? request.payload : null)
+				: null
+		if (!scanInput && !tabInput) {
 			postPageResponse(
 				bridgeErrorResponse(request.id, request.action, 'DISCORD_BRIDGE_INVALID_REQUEST')
 			)
@@ -184,10 +230,27 @@ export function createDiscordBridgeContentMessageHandler({
 		}
 
 		try {
-			const response = await sendRuntimeMessage({
-				type: 'DISCORD_TABS_SCAN_V1',
-				tabScope: scanInput.tabScope,
-			})
+			const response = await sendRuntimeMessage(scanInput
+				? { type: 'DISCORD_TABS_SCAN_V1', tabScope: scanInput.tabScope }
+				: { type: 'DISCORD_TARGET_SNAPSHOT_V1', tabId: tabInput!.tabId })
+			if (tabInput) {
+				if (!isValidRuntimeSnapshotResponse(response)) {
+					postPageResponse(bridgeErrorResponse(request.id, request.action, 'DISCORD_BRIDGE_INVALID_RESPONSE'))
+					return
+				}
+				if (response.success !== true) {
+					postPageResponse(bridgeErrorResponse(request.id, request.action, response.error))
+					return
+				}
+				postPageResponse({
+					channel: 'PAGE_AGENT_EXT_RESPONSE', id: request.id,
+					action: `${request.action}_RESULT`,
+					payload: request.action === 'DISCORD_TARGET_V1'
+						? { selected: true }
+						: response.snapshot,
+				})
+				return
+			}
 			if (!isValidRuntimeScanResponse(response)) {
 				postPageResponse(
 					bridgeErrorResponse(request.id, request.action, 'DISCORD_BRIDGE_INVALID_RESPONSE')
@@ -208,6 +271,70 @@ export function createDiscordBridgeContentMessageHandler({
 			postPageResponse(bridgeErrorResponse(request.id, request.action, 'DISCORD_TAB_SCAN_FAILED'))
 		}
 	}
+}
+
+function requestDiscordOperation(
+	windowRef: DiscordBridgeWindow,
+	targetOrigin: string,
+	id: number,
+	action: 'DISCORD_SNAPSHOT_V1' | 'DISCORD_TARGET_V1' | 'DISCORD_TARGET_CLEAR_V1',
+	payload: unknown,
+	validatePayload: (value: unknown) => boolean,
+	requestOptions: Required<DiscordBridgeRequestOptions>
+): Promise<unknown> {
+	return new Promise((resolve, reject) => {
+		let timeoutId: unknown = null
+		let settled = false
+		const cleanup = () => {
+			windowRef.removeEventListener('message', handleMessage)
+			if (timeoutId !== null) requestOptions.clearTimeout(timeoutId)
+		}
+		const finish = (handler: (value: any) => void, value: unknown) => {
+			if (settled) return
+			settled = true
+			cleanup()
+			handler(value)
+		}
+		const handleMessage = (event: DiscordBridgeMessageEvent) => {
+			if (event.source !== windowRef || event.origin !== targetOrigin || !isRecord(event.data)) return
+			if (
+				event.data.channel !== 'PAGE_AGENT_EXT_RESPONSE' || event.data.id !== id ||
+				event.data.action !== `${action}_RESULT`
+			) return
+			if (
+				sameKeys(Object.keys(event.data), ['action', 'channel', 'errorCode', 'id']) &&
+				typeof event.data.errorCode === 'string'
+			) {
+				const error = new Error(event.data.errorCode) as Error & { code: string }
+				error.code = event.data.errorCode
+				finish(reject, error)
+				return
+			}
+			if (
+				!sameKeys(Object.keys(event.data), ['action', 'channel', 'id', 'payload']) ||
+				!validatePayload(event.data.payload)
+			) {
+				const error = new Error('DISCORD_BRIDGE_INVALID_RESPONSE') as Error & { code: string }
+				error.code = 'DISCORD_BRIDGE_INVALID_RESPONSE'
+				finish(reject, error)
+				return
+			}
+			finish(resolve, event.data.payload)
+		}
+		windowRef.addEventListener('message', handleMessage)
+		timeoutId = requestOptions.setTimeout(() => {
+			const error = new Error('DISCORD_DOM_SCAN_TIMEOUT') as Error & { code: string }
+			error.code = 'DISCORD_DOM_SCAN_TIMEOUT'
+			finish(reject, error)
+		}, requestOptions.requestTimeoutMs)
+		try {
+			windowRef.postMessage({ channel: 'PAGE_AGENT_EXT_REQUEST', id, action, payload }, targetOrigin)
+		} catch {
+			const error = new Error('PAGE_AGENT_DISCORD_BRIDGE_UNAVAILABLE') as Error & { code: string }
+			error.code = 'PAGE_AGENT_DISCORD_BRIDGE_UNAVAILABLE'
+			finish(reject, error)
+		}
+	})
 }
 
 function requestDiscordScan(
@@ -349,8 +476,27 @@ function validateTargetInput(value: unknown): value is DiscordTargetInput {
 		sameKeys(Object.keys(value), ['connectionId', 'tabId']) &&
 		Number.isSafeInteger(value.tabId) &&
 		Number(value.tabId) > 0 &&
-		isBoundedIdentifier(value.connectionId)
+		(value.connectionId === null || isBoundedIdentifier(value.connectionId))
 	)
+}
+
+function isSelectedResponse(value: unknown): boolean {
+	return isRecord(value) && sameKeys(Object.keys(value), ['selected']) && value.selected === true
+}
+
+function isClearedResponse(value: unknown): boolean {
+	return isRecord(value) && sameKeys(Object.keys(value), ['cleared']) && value.cleared === true
+}
+
+function isValidRuntimeSnapshotResponse(
+	value: unknown
+): value is { success: true; snapshot: unknown } | { success: false; error: string } {
+	if (!isRecord(value) || containsSensitiveKey(value)) return false
+	if (value.success === true) {
+		return sameKeys(Object.keys(value), ['snapshot', 'success']) && isDiscordScanResult(value.snapshot)
+	}
+	return value.success === false && sameKeys(Object.keys(value), ['error', 'success']) &&
+		['DISCORD_TAB_NOT_FOUND', 'DISCORD_TAB_SCAN_FAILED'].includes(String(value.error))
 }
 
 function validateConfirmationInput(value: unknown): value is DiscordConfirmationInput {
