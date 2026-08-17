@@ -59,7 +59,21 @@ describe('sendDiscordDirectMessage', () => {
 		input.composer.addEventListener('beforeinput', (event) => event.preventDefault())
 		input.composer.addEventListener('keydown', () => { enterCount += 1 })
 		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
-			status: 'failed', errorCode: 'DISCORD_SEND_INPUT_REJECTED',
+			status: 'failed', errorCode: 'DISCORD_SEND_INPUT_FAILED',
+		})
+		expect(enterCount).toBe(0)
+	})
+
+	it('treats a cancelled beforeinput as failed even when a listener writes the body itself', async () => {
+		const input = valid()
+		let enterCount = 0
+		input.composer.addEventListener('beforeinput', (event) => {
+			event.preventDefault()
+			input.composer.textContent = 'draft reply'
+		})
+		input.composer.addEventListener('keydown', () => { enterCount += 1 })
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'failed', errorCode: 'DISCORD_SEND_INPUT_FAILED',
 		})
 		expect(enterCount).toBe(0)
 	})
@@ -103,6 +117,30 @@ describe('sendDiscordDirectMessage', () => {
 		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
 			status: 'unknown', errorCode: 'DISCORD_SEND_RESULT_UNKNOWN',
 		})
+	})
+
+	it('cannot prove a new send when any baseline outgoing row lacks a stable Discord id', async () => {
+		const input = valid()
+		const baseline = input.document.createElement('li')
+		baseline.setAttribute('data-message-direction', 'outgoing')
+		baseline.innerHTML = '<div class="messageContent_v1">old body</div>'
+		input.document.querySelector('[data-list-id="chat-messages"]')!.append(baseline)
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'unknown', errorCode: 'DISCORD_SEND_RESULT_UNKNOWN',
+		})
+	})
+
+	it('waits for a delayed stable id on a new exact outgoing row before reporting sent', async () => {
+		const input = valid()
+		input.composer.addEventListener('keydown', () => {
+			input.composer.textContent = ''
+			const row = input.document.createElement('li')
+			row.setAttribute('data-message-direction', 'outgoing')
+			row.innerHTML = '<div class="messageContent_v1">draft reply</div>'
+			input.document.querySelector('[data-list-id="chat-messages"]')!.append(row)
+			queueMicrotask(() => row.setAttribute('data-message-id', '101'))
+		})
+		await expect(sendDiscordDirectMessage(input)).resolves.toMatchObject({ status: 'sent' })
 	})
 
 	it('refuses to overwrite a visible pre-existing composer draft', async () => {

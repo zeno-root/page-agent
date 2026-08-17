@@ -41,7 +41,13 @@ export async function sendDiscordDirectMessage(
 
 	composer.focus()
 	const beforeInputAccepted = composer.dispatchEvent(inputEvent(view, 'beforeinput', input.message, true))
-	if (!beforeInputAccepted && composer.textContent !== input.message) return failed('DISCORD_SEND_INPUT_REJECTED')
+	if (!beforeInputAccepted) {
+		// The composer was empty before this attempt. Clear only text that the
+		// cancelled event inserted synchronously; never proceed to another input
+		// primitive after cancellation.
+		if (composer.textContent === input.message) composer.textContent = ''
+		return failed('DISCORD_SEND_INPUT_FAILED')
+	}
 	if (beforeInputAccepted) {
 		// Match page-controller's contenteditable strategy: synthetic Slate/React
 		// events first, then native execCommand when the DOM did not take the text.
@@ -174,9 +180,9 @@ async function observeOutcome(
 		const observer = new observerConstructor(inspect)
 		observer.observe(document.body, {
 			childList: true, subtree: true, characterData: true, attributes: true,
-			attributeFilter: ['data-send-state', 'aria-invalid', 'contenteditable'],
+			attributeFilter: ['data-send-state', 'aria-invalid', 'contenteditable', 'id', 'data-message-id', 'data-list-item-id', 'data-message-direction'],
 		})
-		const timer = setTimeout(() => finish(unknown()), timeout)
+		const timer = setTimeout(() => finish(classify() ?? unknown()), timeout)
 		inspect()
 	})
 }
@@ -200,14 +206,19 @@ interface OutgoingRowSnapshot {
 	elements: Set<HTMLElement>
 	stableIds: Set<string>
 	maxStableId: string | null
+	totalRows: number
+	allRowsStable: boolean
 }
 
 function snapshotOutgoingRows(document: Document, channelId: string): OutgoingRowSnapshot {
 	const elements = new Set(outgoingRows(document, channelId))
+	const stableIds = [...elements].map(stableOutgoingRowId)
 	return {
 		elements,
-		stableIds: new Set([...elements].map(stableOutgoingRowId).filter((value): value is string => value !== null)),
-		maxStableId: maximumStableId([...elements].map(stableOutgoingRowId).filter((value): value is string => value !== null)),
+		stableIds: new Set(stableIds.filter((value): value is string => value !== null)),
+		maxStableId: maximumStableId(stableIds.filter((value): value is string => value !== null)),
+		totalRows: elements.size,
+		allRowsStable: stableIds.every((value) => value !== null),
 	}
 }
 
@@ -218,6 +229,7 @@ function hasNewExactOutgoingMessage(
 	before: OutgoingRowSnapshot
 ): boolean {
 	const rows = outgoingRows(document, channelId)
+	if (before.totalRows > 0 && !before.allRowsStable) return false
 	if ([...before.elements].some((row) => !rows.includes(row))) return false
 	for (const row of rows) {
 		// A recycled/pre-existing row is ambiguous even if its text now happens to

@@ -14,6 +14,13 @@ import {
 } from './executeJavascriptPolicy'
 
 const PREFIX = '[RemotePageController]'
+const DIRECT_MESSAGE_FAILED_CODES = new Set([
+	'DISCORD_SEND_ACCOUNT_CHANGED', 'DISCORD_SEND_AUTHORIZATION_INVALID', 'DISCORD_SEND_COMPOSER_NOT_EMPTY',
+	'DISCORD_SEND_CONVERSATION_STALE', 'DISCORD_SEND_INPUT_FAILED', 'DISCORD_SEND_MESSAGE_INVALID',
+	'DISCORD_SEND_REJECTED', 'DISCORD_SEND_TARGET_STALE',
+	'PAGE_AGENT_CONFIRMATION_EXPIRED', 'PAGE_AGENT_CONFIRMATION_REJECTED',
+	'PAGE_AGENT_CONFIRMATION_REQUIRED', 'PAGE_AGENT_CONFIRMATION_TARGET_CHANGED',
+])
 
 const debug = console.debug.bind(console, `\x1b[90m${PREFIX}\x1b[0m`)
 
@@ -455,7 +462,7 @@ function isDirectMessageSendResponse(value: unknown): value is { success: true; 
 		return keys === ['errorCode', 'status'].join('\n') && result.errorCode === 'DISCORD_SEND_RESULT_UNKNOWN'
 	}
 	return result.status === 'failed' && keys === ['errorCode', 'status'].join('\n') &&
-		typeof result.errorCode === 'string' && /^[A-Z][A-Z0-9_]{1,95}$/.test(result.errorCode)
+		typeof result.errorCode === 'string' && DIRECT_MESSAGE_FAILED_CODES.has(result.errorCode)
 }
 
 function isCanonicalObservedAt(value: unknown): boolean {
