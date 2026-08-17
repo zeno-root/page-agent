@@ -545,6 +545,30 @@ describe('Discord scan message contract', () => {
 			success: false, error: 'DISCORD_CONVERSATION_UNSUPPORTED',
 		}))
 	})
+
+	it.each([
+		['friend display name', { friend: { displayName: 'ftp://private.example/x', avatarUrl: null } }],
+		['sender display name', { messages: [{ direction: 'incoming', senderDisplayName: 'custom:private', visibleTime: null, text: 'safe' }], totalChars: 4 }],
+		['visible time', { messages: [{ direction: 'incoming', senderDisplayName: 'Alpha', visibleTime: '//private.example/x', text: 'safe' }], totalChars: 4 }],
+	])('rejects URL-like %s in every conversation text field', async (_field, override) => {
+		const snapshot = {
+			generation: 4, targetRef: 'dm_opaque', conversationNonce: 'conversation_1',
+			friend: { displayName: 'Alpha', avatarUrl: null },
+			messages: [{ direction: 'incoming', senderDisplayName: 'Alpha', visibleTime: null, text: 'safe' }],
+			totalChars: 4, truncatedBy: 'none', observedAt: '2026-08-17T08:09:10.000Z', ...override,
+		}
+		const api = browserApi({
+			tabs: [{ id: 42, windowId: 7, url: 'https://discord.com/channels/@me/99' }],
+			sendMessage: vi.fn(async () => snapshot),
+		})
+		const response = vi.fn()
+		handleDiscordTabsScanMessage({
+			type: 'DISCORD_CONVERSATION_READ_V1', tabId: 42, targetRef: 'dm_opaque', generation: 4, limit: 20, maxChars: 8000,
+		}, { tab: { url: 'https://indofun.ai/page-agent' } }, response, api)
+		await vi.waitFor(() => expect(response).toHaveBeenCalledWith({
+			success: false, error: 'DISCORD_CONVERSATION_UNSUPPORTED',
+		}))
+	})
 	it('responds asynchronously only to a V1 request from a trusted AIGC tab', async () => {
 		const api = browserApi({
 			tabs: [{ id: 71, windowId: 7, url: 'https://discord.com/channels/1/2' }],

@@ -37,6 +37,12 @@ function sessionFixture() {
 			<div data-list-item-id="private-channels___hidden" class="channel_v1" hidden>
 				<span class="name_v1">hidden DM sentinel</span>
 			</div>
+			<div data-list-item-id="private-channels___group" class="channel_v1" aria-label="Group DM">
+				<img class="avatar_v1" src="https://cdn.discordapp.com/avatars/3/bravo.png">
+				<img class="avatar_v1" src="https://cdn.discordapp.com/avatars/4/charlie.png">
+				<span class="name_v1">group DM sentinel</span>
+				<a href="https://discord.com/channels/@me/888888888">group raw href sentinel</a>
+			</div>
 			<div data-list-item-id="channels___general" data-channel-type="text" class="channel_v1 modeUnread_v1">
 				<span class="name_v1">general</span>
 				<span class="subtext_v1">channel message body sentinel</span>
@@ -88,6 +94,7 @@ describe('observeDiscordSessionIndex', () => {
 			}),
 		])
 		expect(snapshot.directMessages[0]?.targetRef).toMatch(/^dm_[A-Za-z0-9_-]+$/)
+		expect(registry.resolveFriend(snapshot.directMessages[0]!.targetRef)).not.toBeNull()
 		expect(snapshot.channels).toEqual([
 			{
 				guildName: 'Internal',
@@ -108,6 +115,7 @@ describe('observeDiscordSessionIndex', () => {
 		expect(serialized).not.toContain('hidden DM sentinel')
 		expect(serialized).not.toContain('channel message body sentinel')
 		expect(serialized).not.toContain('raw href sentinel')
+		expect(serialized).not.toContain('group DM sentinel')
 		expect(serialized).not.toContain('/channels/')
 	})
 
@@ -117,8 +125,10 @@ describe('observeDiscordSessionIndex', () => {
 		const window = discordDocument(`
 			<section class="panels_v1"><span class="displayName_v1">${longName}</span></section>
 			<div data-list-item-id="private-channels___alpha" class="channel_v1">
+				<img class="avatar_v1" src="https://cdn.discordapp.com/avatars/2/alpha.png">
 				<span class="name_v1">${longName}</span>
 				<span class="subtext_v1">${longPreview}</span>
+				<a href="https://discord.com/channels/@me/999999999">Alpha direct DM</a>
 			</div>
 		`)
 		const createRef = createRefFactory()

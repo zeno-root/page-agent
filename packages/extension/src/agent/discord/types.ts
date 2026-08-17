@@ -92,7 +92,9 @@ export interface DiscordChannelSummary {
 export interface DiscordTargetRegistry {
 	generation: number
 	resolve(targetRef: string): Element | null
+	resolveFriend(targetRef: string): Element | null
 	register(element: Element): string
+	registerFriend(element: Element): string
 	clear(nextGeneration: number): void
 }
 

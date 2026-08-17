@@ -28,9 +28,10 @@ function conversationFixture() {
 		</section>
 		<header class="titleWrapper_v1"><h1 class="title_v1">Alpha</h1></header>
 		<aside class="sidebar_v1">
-			<div data-list-item-id="private-channels___999999999" data-dm-kind="friend" aria-current="page" class="channel_v1">
+			<div data-list-item-id="private-channels___999999999" aria-current="page" class="channel_v1">
 				<img class="avatar_v1" src="https://cdn.discordapp.com/avatars/2/alpha.png">
 				<span class="name_v1">Alpha</span>
+				<a href="https://discord.com/channels/@me/999999999">Alpha direct DM</a>
 			</div>
 		</aside>
 		<ol data-list-id="chat-messages" data-channel-id="999999999">${messages}</ol>`
@@ -56,9 +57,10 @@ function guardedConversationFixture() {
 		</section>
 		<header class="titleWrapper_v1"><h1 class="title_v1">Alpha</h1></header>
 		<aside class="sidebar_v1">
-			<div data-list-item-id="private-channels___999999999" data-dm-kind="friend" aria-current="page" class="channel_v1">
+			<div data-list-item-id="private-channels___999999999" aria-current="page" class="channel_v1">
 				<img class="avatar_v1" src="https://cdn.discordapp.com/avatars/2/alpha.png">
 				<span class="name_v1">Alpha</span>
+				<a href="https://discord.com/channels/@me/999999999">Alpha direct DM</a>
 			</div>
 		</aside>
 		<ol data-list-id="chat-messages" data-channel-id="999999999">
@@ -195,15 +197,28 @@ describe('readDiscordConversation', () => {
 		expect(JSON.stringify(read)).not.toContain('overlay conversation sentinel')
 	})
 
+	it('fails closed when a friend or sender display field is URL-like', () => {
+		const friend = guardedConversationFixture()
+		friend.window.document.querySelector('[data-list-item-id^="private-channels___"] [class*="name_"]')!.textContent = 'ftp://private.example/x'
+		expect(() => readDiscordConversation(friend.window.document as unknown as Document, {
+			generation: 6, targetRef: friend.targetRef, limit: 20, maxChars: 8000, registry: friend.registry,
+		})).toThrowError('DISCORD_CONVERSATION_UNSUPPORTED')
+
+		const sender = guardedConversationFixture()
+		sender.window.document.querySelector('[data-list-item-id^="chat-messages___"] [class*="username_"]')!.textContent = 'custom:private'
+		expect(() => readDiscordConversation(sender.window.document as unknown as Document, {
+			generation: 6, targetRef: sender.targetRef, limit: 20, maxChars: 8000, registry: sender.registry,
+		})).toThrowError('DISCORD_CONVERSATION_UNSUPPORTED')
+	})
+
 	it('rejects insufficient friend evidence, lazy/multiple avatars, and same-generation stale DOM targets', () => {
 		const { window, registry, targetRef } = guardedConversationFixture()
 		const target = window.document.querySelector('[data-list-item-id^="private-channels___"]')!
-		target.removeAttribute('data-dm-kind')
+		const unknownRef = registry.register(target as unknown as Element)
 		expect(() => readDiscordConversation(window.document as unknown as Document, {
-			generation: 6, targetRef, limit: 20, maxChars: 8000, registry,
+			generation: 6, targetRef: unknownRef, limit: 20, maxChars: 8000, registry,
 		})).toThrowError('DISCORD_CONVERSATION_NOT_DM')
 
-		target.setAttribute('data-dm-kind', 'friend')
 		target.querySelector('img')!.removeAttribute('src')
 		target.querySelector('img')!.setAttribute('data-src', 'https://cdn.discordapp.com/avatars/2/lazy.png')
 		expect(() => readDiscordConversation(window.document as unknown as Document, {
@@ -250,10 +265,15 @@ describe('readDiscordConversation', () => {
 
 		const firstTime = container.querySelector('time')!
 		firstTime.setAttribute('datetime', 'not-a-timestamp')
+		expect(readDiscordConversation(window.document as unknown as Document, {
+			generation: 6, targetRef, limit: 20, maxChars: 8000, registry,
+		}).truncatedBy).toBe('count')
+		const firstReturnedTime = container.children[1]!.querySelector('time')!
+		firstReturnedTime.setAttribute('datetime', 'not-a-timestamp')
 		expect(() => readDiscordConversation(window.document as unknown as Document, {
 			generation: 6, targetRef, limit: 20, maxChars: 8000, registry,
 		})).toThrowError('DISCORD_CONVERSATION_UNSUPPORTED')
-		firstTime.setAttribute('datetime', '2026-08-17T08:20:00.000Z')
+		firstReturnedTime.setAttribute('datetime', '2026-08-17T08:20:00.000Z')
 		expect(() => readDiscordConversation(window.document as unknown as Document, {
 			generation: 6, targetRef, limit: 20, maxChars: 8000, registry,
 		})).toThrowError('DISCORD_CONVERSATION_UNSUPPORTED')
@@ -273,5 +293,24 @@ describe('readDiscordConversation', () => {
 			generation: 6, targetRef, limit: 20, maxChars: 8000, registry,
 			deadlineAt: 101, now: () => now++,
 		} as any)).toThrowError('DISCORD_CONVERSATION_TIMEOUT')
+	})
+
+	it('checks the deadline inside multi-node text traversal and stops oversized text before output construction', () => {
+		const { window, registry, targetRef } = guardedConversationFixture()
+		const body = window.document.querySelector('.messageContent_v1')!
+		body.innerHTML = '<span>x</span>'.repeat(64)
+		let ticks = 0
+		expect(() => readDiscordConversation(window.document as unknown as Document, {
+			generation: 6, targetRef, limit: 20, maxChars: 8000, registry,
+			deadlineAt: 10, now: () => ticks++,
+		})).toThrowError('DISCORD_CONVERSATION_TIMEOUT')
+		expect(ticks).toBeGreaterThan(6)
+
+		body.innerHTML = '<span>x</span>'.repeat(10_000)
+		const read = readDiscordConversation(window.document as unknown as Document, {
+			generation: 6, targetRef, limit: 20, maxChars: 8000, registry,
+		})
+		expect(read.messages).toEqual([])
+		expect(read.truncatedBy).toBe('chars')
 	})
 })

@@ -18,17 +18,27 @@ const MAX_DISPLAY_LABEL_LENGTH = 128
 const MAX_DM_PREVIEW_LENGTH = 256
 
 export function createDiscordTargetRegistry(createRef: () => string): DiscordTargetRegistry {
-	let targets = new Map<string, Element>()
+	let targets = new Map<string, { element: Element; kind: 'friend' | 'unknown' }>()
 	return {
 		generation: -1,
 		resolve(targetRef) {
 			const target = targets.get(targetRef) ?? null
-			return target && isVisibleDiscordElement(target) ? target : null
+			return target && isVisibleDiscordElement(target.element) ? target.element : null
+		},
+		resolveFriend(targetRef) {
+			const target = targets.get(targetRef) ?? null
+			return target?.kind === 'friend' && isVisibleDiscordElement(target.element) ? target.element : null
 		},
 		register(element) {
 			if (!isVisibleDiscordElement(element)) throw new Error('DISCORD_TARGET_NOT_VISIBLE')
 			const ref = `dm_${createOpaqueSuffix(createRef)}`
-			targets.set(ref, element)
+			targets.set(ref, { element, kind: 'unknown' })
+			return ref
+		},
+		registerFriend(element) {
+			if (!isOneToOneFriendRow(element)) throw new Error('DISCORD_TARGET_NOT_FRIEND')
+			const ref = `dm_${createOpaqueSuffix(createRef)}`
+			targets.set(ref, { element, kind: 'friend' })
 			return ref
 		},
 		clear(nextGeneration) {
@@ -85,10 +95,11 @@ export function isDiscordSessionsScanMessage(
 function collectDirectMessages(document: Document, registry: DiscordTargetRegistry): DiscordDirectMessageSummary[] {
 	const rows = collectVisibleRows(document, DISCORD_SESSION_SELECTORS.directMessageRows)
 	return rows.flatMap((row) => {
+		if (!isOneToOneFriendRow(row)) return []
 		const displayName = textFromDiscordElement(row, DISCORD_SESSION_SELECTORS.rowLabel, MAX_DISPLAY_LABEL_LENGTH)
 		if (!displayName || !isVisibleDiscordElement(row)) return []
 		return [{
-			targetRef: registry.register(row),
+			targetRef: registry.registerFriend(row),
 			displayName,
 			avatarUrl: safeDiscordAvatarUrl(findVisibleDiscordElement(row, DISCORD_SELECTORS.avatar)),
 			lastVisibleMessage: textFromDiscordElement(
@@ -99,6 +110,34 @@ function collectDirectMessages(document: Document, registry: DiscordTargetRegist
 			visibleTime: textFromDiscordElement(row, DISCORD_SESSION_SELECTORS.visibleTime, MAX_DISPLAY_LABEL_LENGTH),
 			unread: hasUnreadState(row),
 		}]
+	})
+}
+
+function isOneToOneFriendRow(row: Element): boolean {
+	if (!isVisibleDiscordElement(row) || hasGroupIndicator(row)) return false
+	const avatars = [...row.querySelectorAll('img[class*="avatar_"]')].filter(isVisibleDiscordElement)
+	if (avatars.length !== 1 || safeDiscordAvatarUrl(avatars[0] ?? null) === null) return false
+	return hasDirectMessageHref(row)
+}
+
+function hasGroupIndicator(row: Element): boolean {
+	const value = [
+		row.getAttribute('data-channel-type'),
+		row.getAttribute('data-dm-kind'),
+		row.getAttribute('aria-label'),
+	].filter((item): item is string => item !== null).join(' ').toLowerCase()
+	return /(?:^|\W)(?:group|group_dm|groupdm)(?:\W|$)/.test(value)
+}
+
+function hasDirectMessageHref(row: Element): boolean {
+	const links = [...row.querySelectorAll('a[href]')].filter(isVisibleDiscordElement)
+	return links.some((link) => {
+		try {
+			const url = new URL(link.getAttribute('href') ?? '', row.ownerDocument.location.href)
+			return url.protocol === 'https:' && url.hostname === 'discord.com' && /^\/channels\/@me\/[^/]+\/?$/.test(url.pathname)
+		} catch {
+			return false
+		}
 	})
 }
 

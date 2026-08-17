@@ -3,13 +3,14 @@ import { describe, expect, it } from 'vitest'
 
 import { createDiscordTargetRegistry } from './DiscordSessionIndex'
 import { createDiscordConversationContentHandler } from './DiscordConversationContentHandler'
+import { containsUrlLikeText } from './DiscordUrlPolicy'
 
 function fixture() {
 	const window = new Window({ url: 'https://discord.com/channels/@me/999' })
 	window.document.body.innerHTML = `
 		<section class="panels_v1"><span class="displayName_v1">Visible Account</span><span class="username_v1">visible.account</span></section>
 		<header class="titleWrapper_v1"><h1 class="title_v1">Alpha</h1></header>
-		<div data-list-item-id="private-channels___999" data-dm-kind="friend" aria-current="page"><img class="avatar_v1" src="https://cdn.discordapp.com/avatars/2/alpha.png"><span class="name_v1">Alpha</span></div>
+		<div data-list-item-id="private-channels___999" aria-current="page"><img class="avatar_v1" src="https://cdn.discordapp.com/avatars/2/alpha.png"><span class="name_v1">Alpha</span><a href="https://discord.com/channels/@me/999">Alpha direct DM</a></div>
 		<ol data-list-id="chat-messages" data-channel-id="999"><li data-list-item-id="chat-messages___1" data-message-direction="incoming"><span class="username_v1">Alpha</span><time datetime="2026-08-17T08:01:00.000Z">08:01</time><div class="messageContent_v1">https://private.example/x</div></li></ol>`
 	let next = 0
 	return {
@@ -38,6 +39,13 @@ describe('Discord conversation content responder', () => {
 		const { handler } = fixture()
 		const result = read(handler, index(handler)) as any
 		expect(result.messages).toEqual([expect.objectContaining({ text: '[URL omitted]' })])
+		const snapshotTextFields = [
+			result.friend.displayName,
+			...result.messages.flatMap((message: any) => [message.senderDisplayName, message.visibleTime, message.text]),
+		]
+		for (const value of snapshotTextFields) {
+			if (value !== null) expect(containsUrlLikeText(value)).toBe(false)
+		}
 	})
 
 	it('fails closed for unindexed, changed-account, changed-page, detached, implicit-group, and expired reads', () => {
@@ -61,7 +69,7 @@ describe('Discord conversation content responder', () => {
 
 		const group = fixture()
 		const groupRef = index(group.handler)
-		group.window.document.querySelector('[data-list-item-id^="private-channels___"]')!.removeAttribute('data-dm-kind')
+		group.window.document.querySelector('[data-list-item-id^="private-channels___"]')!.setAttribute('aria-label', 'Group DM')
 		expect(read(group.handler, groupRef)).toEqual({ errorCode: 'DISCORD_CONVERSATION_NOT_DM' })
 
 		const expired = fixture()

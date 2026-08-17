@@ -6,10 +6,12 @@ import {
 	textFromDiscordElement,
 } from './DiscordDomAdapter'
 import type { DiscordConversationSnapshot, DiscordTargetRegistry } from './types'
+import { containsUrlLikeText, redactUrlLikeText } from './DiscordUrlPolicy'
 
 const REQUIRED_LIMIT = 20
 const REQUIRED_MAX_CHARS = 8_000
 const MAX_DISPLAY_LABEL_LENGTH = 128
+const NODE_SCAN_SLACK = 1_024
 const OMITTED_VISIBLE_ENTRY = '[Unsupported visible message omitted]'
 const MESSAGE_ROW_SELECTORS = ['[data-list-item-id^="chat-messages___"]', '[id^="chat-messages-"]']
 const MESSAGE_CONTAINER_SELECTORS = ['[data-list-id="chat-messages"][data-channel-id]']
@@ -19,6 +21,7 @@ const MESSAGE_SENDER_SELECTORS = [
 	'[class*="username_"]',
 ]
 const MESSAGE_TIME_SELECTORS = ['time', '[class*="timestamp_"]']
+type TextRead = { overLimit: true; value: null } | { overLimit: false; value: string | null }
 
 export interface DiscordConversationReadInput {
 	generation: number
@@ -67,13 +70,16 @@ export function readDiscordConversation(
 	const target = input.registry.resolve(input.targetRef)
 	if (!target || target.ownerDocument !== document || !isCurrentTarget(target))
 		throw conversationError('DISCORD_CONVERSATION_TARGET_STALE')
+	if (input.registry.resolveFriend(input.targetRef) !== target)
+		throw conversationError('DISCORD_CONVERSATION_NOT_DM')
 	if (!isDirectMessageRoute(document)) throw conversationError('DISCORD_CHANNEL_READ_FORBIDDEN')
-	if (!hasOneToOneFriendEvidence(target)) throw conversationError('DISCORD_CONVERSATION_NOT_DM')
+	if (!hasCurrentFriendEvidence(target)) throw conversationError('DISCORD_CONVERSATION_NOT_DM')
 
 	const friend = friendSummary(target)
 	if (!friend) throw conversationError('DISCORD_CONVERSATION_NOT_DM')
 	const accountNames = visibleAccountNames(document)
-	const newestFirst = collectChronologicalMessageRows(document, target, assertBeforeDeadline).reverse()
+	const chronologicalRows = collectChronologicalMessageRows(document, target, assertBeforeDeadline)
+	const newestFirst = [...chronologicalRows.rows].reverse()
 	const messages: DiscordConversationSnapshot['messages'] = []
 	let totalChars = 0
 	let truncatedBy: DiscordConversationSnapshot['truncatedBy'] = 'none'
@@ -84,15 +90,22 @@ export function readDiscordConversation(
 			truncatedBy = 'count'
 			break
 		}
-		const message = readVisibleMessage(row, accountNames)
-		if (!message) continue
-		if (totalChars + message.text.length > input.maxChars) {
+		const result = readVisibleMessage(
+			row,
+			accountNames,
+			input.maxChars - totalChars,
+			assertBeforeDeadline
+		)
+		if (!result) continue
+		if (result.overLimit) {
 			truncatedBy = 'chars'
 			break
 		}
+		const message = result.message
 		messages.push(message)
 		totalChars += message.text.length
 	}
+	if (truncatedBy === 'none' && chronologicalRows.hasAdditional) truncatedBy = 'count'
 	assertBeforeDeadline()
 
 	return {
@@ -123,8 +136,13 @@ function isCurrentTarget(target: Element): boolean {
 	)
 }
 
-function hasOneToOneFriendEvidence(target: Element): boolean {
-	if (target.getAttribute('data-dm-kind') !== 'friend') return false
+function hasCurrentFriendEvidence(target: Element): boolean {
+	const indicators = [
+		target.getAttribute('data-channel-type'),
+		target.getAttribute('data-dm-kind'),
+		target.getAttribute('aria-label'),
+	].filter((value): value is string => value !== null).join(' ').toLowerCase()
+	if (/(?:^|\W)(?:group|group_dm|groupdm)(?:\W|$)/.test(indicators)) return false
 	const avatars = [...target.querySelectorAll('img[class*="avatar_"]')].filter(isVisibleDiscordElement)
 	return avatars.length === 1 && safeDiscordAvatarUrl(avatars[0] ?? null) !== null
 }
@@ -136,6 +154,7 @@ function friendSummary(target: Element): DiscordConversationSnapshot['friend'] |
 		MAX_DISPLAY_LABEL_LENGTH
 	)
 	if (!displayName) return null
+	if (containsUrlLikeText(displayName)) throw conversationError('DISCORD_CONVERSATION_UNSUPPORTED')
 	return {
 		displayName,
 		avatarUrl: safeDiscordAvatarUrl(findVisibleDiscordElement(target, DISCORD_SELECTORS.avatar)),
@@ -157,7 +176,7 @@ function collectChronologicalMessageRows(
 	document: Document,
 	target: Element,
 	assertBeforeDeadline: () => void
-): Element[] {
+): { rows: Element[]; hasAdditional: boolean } {
 	const channelId = target.getAttribute('data-list-item-id')?.replace(/^private-channels___/, '')
 	if (!channelId) throw conversationError('DISCORD_CONVERSATION_NOT_DM')
 	const containers = MESSAGE_CONTAINER_SELECTORS.flatMap((selector) =>
@@ -178,8 +197,18 @@ function collectChronologicalMessageRows(
 		}
 	}
 	const orderedRows = [...rows]
-	let previous = -Infinity
+	let previousMessageId = ''
 	for (const row of orderedRows) {
+		assertBeforeDeadline()
+		const messageId = messageOrderEvidence(row)
+		if (!messageId || (previousMessageId && compareDecimalIds(messageId, previousMessageId) <= 0)) {
+			throw conversationError('DISCORD_CONVERSATION_UNSUPPORTED')
+		}
+		previousMessageId = messageId
+	}
+	const returnedRows = orderedRows.slice(-REQUIRED_LIMIT)
+	let previous = -Infinity
+	for (const row of returnedRows) {
 		assertBeforeDeadline()
 		const timestamp = chronologicalTimestamp(row)
 		if (timestamp === null || timestamp < previous) {
@@ -187,7 +216,7 @@ function collectChronologicalMessageRows(
 		}
 		previous = timestamp
 	}
-	return orderedRows
+	return { rows: returnedRows, hasAdditional: orderedRows.length > REQUIRED_LIMIT }
 }
 
 function deadlineGuard(input: DiscordConversationReadInput): () => void {
@@ -206,10 +235,25 @@ function chronologicalTimestamp(row: Element): number | null {
 	return Number.isFinite(parsed.getTime()) && parsed.toISOString() === value ? parsed.getTime() : null
 }
 
+function messageOrderEvidence(row: Element): string | null {
+	const id = row.getAttribute('data-list-item-id') ?? row.id
+	const match = /(?:chat-messages___|chat-messages-)(\d+)$/.exec(id)
+	return match?.[1] ?? null
+}
+
+function compareDecimalIds(left: string, right: string): number {
+	const normalizedLeft = left.replace(/^0+/, '') || '0'
+	const normalizedRight = right.replace(/^0+/, '') || '0'
+	if (normalizedLeft.length !== normalizedRight.length) return normalizedLeft.length - normalizedRight.length
+	return normalizedLeft.localeCompare(normalizedRight)
+}
+
 function readVisibleMessage(
 	row: Element,
-	accountNames: ReadonlySet<string>
-): DiscordConversationSnapshot['messages'][number] | null {
+	accountNames: ReadonlySet<string>,
+	maxTextChars: number,
+	assertBeforeDeadline: () => void
+): { overLimit: true } | { overLimit: false; message: DiscordConversationSnapshot['messages'][number] } | null {
 	const direction = messageDirection(row, accountNames)
 	if (!direction) return null
 	const senderDisplayName = textFromDiscordElement(
@@ -219,10 +263,15 @@ function readVisibleMessage(
 	)
 	if (!senderDisplayName) return null
 	const visibleTime = textFromDiscordElement(row, MESSAGE_TIME_SELECTORS, MAX_DISPLAY_LABEL_LENGTH)
-	const text = messageText(row)
-	if (text) return { direction, senderDisplayName, visibleTime, text }
+	if (containsUrlLikeText(senderDisplayName) || (visibleTime && containsUrlLikeText(visibleTime))) {
+		throw conversationError('DISCORD_CONVERSATION_UNSUPPORTED')
+	}
+	const text = messageText(row, maxTextChars, assertBeforeDeadline)
+	if (text.overLimit) return { overLimit: true }
+	if (text.value) return { overLimit: false, message: { direction, senderDisplayName, visibleTime, text: text.value } }
 	if (!hasUnsupportedVisibleEntry(row)) return null
-	return { direction, senderDisplayName, visibleTime, text: OMITTED_VISIBLE_ENTRY }
+	if (OMITTED_VISIBLE_ENTRY.length > maxTextChars) return { overLimit: true }
+	return { overLimit: false, message: { direction, senderDisplayName, visibleTime, text: OMITTED_VISIBLE_ENTRY } }
 }
 
 function messageDirection(
@@ -239,39 +288,53 @@ function messageDirection(
 	return accountNames.has(sender) ? 'outgoing' : 'incoming'
 }
 
-function messageText(row: Element): string | null {
+function messageText(
+	row: Element,
+	maxTextChars: number,
+	assertBeforeDeadline: () => void
+): TextRead {
 	for (const selector of MESSAGE_TEXT_SELECTORS) {
 		for (const candidate of row.querySelectorAll(selector)) {
 			if (!isVisibleDiscordElement(candidate)) continue
-			const value = visiblePlainText(candidate)
-			if (value) return value
+			const value = visiblePlainText(candidate, maxTextChars, assertBeforeDeadline)
+			if (value.overLimit || value.value) return value
 		}
 	}
-	return null
+	return { overLimit: false, value: null }
 }
 
-function visiblePlainText(root: Element): string | null {
+function visiblePlainText(
+	root: Element,
+	maxTextChars: number,
+	assertBeforeDeadline: () => void
+): TextRead {
 	const view = root.ownerDocument.defaultView
-	if (!view) return null
+	if (!view) return { overLimit: false, value: null }
 	const walker = root.ownerDocument.createTreeWalker(root, view.NodeFilter.SHOW_TEXT)
 	const text: string[] = []
+	let scannedChars = 0
 	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+		assertBeforeDeadline()
 		const parent = node.parentElement
 		if (!parent || !isVisibleDiscordElement(parent) || hasNonTextAncestor(parent, root)) continue
-		text.push(node.nodeValue ?? '')
+		const raw = node.nodeValue ?? ''
+		scannedChars += raw.length
+		if (scannedChars > maxTextChars + NODE_SCAN_SLACK) return { overLimit: true, value: null }
+		const safe = redactUrlLikeText(raw).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+		assertBeforeDeadline()
+		if (text.join('').length + safe.length > maxTextChars + NODE_SCAN_SLACK) {
+			return { overLimit: true, value: null }
+		}
+		text.push(safe)
 	}
-	const value = redactRawUrls(text
+	assertBeforeDeadline()
+	const value = text
 		.join('')
-		.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
 		.replace(/\s+/g, ' ')
-		.trim())
-	return value || null
-}
-
-function redactRawUrls(value: string): string {
-	return value
-		.replace(/\[([^\]]*)\]\((?:(?:https?:\/\/)|www\.|mailto:)[^)]+\)/gi, '$1 [URL omitted]')
-		.replace(/(?:(?:https?:\/\/)|www\.)[^\s)\]}>,]+|mailto:[^\s)\]}>,]+/gi, '[URL omitted]')
+		.trim()
+	assertBeforeDeadline()
+	if (value.length > maxTextChars) return { overLimit: true, value: null }
+	return { overLimit: false, value: value || null }
 }
 
 function hasNonTextAncestor(element: Element, root: Element): boolean {

@@ -1,4 +1,5 @@
 import { isTrustedIndofunAigcOrigin } from '../pageBridgeAuth'
+import { containsUrlLikeText } from './DiscordUrlPolicy'
 import {
 	DISCORD_ADAPTER_VERSION,
 	type DiscordBrowserApi,
@@ -530,7 +531,7 @@ function isConversationFriend(value: unknown): boolean {
 	return (
 		isRecord(value) &&
 		sameKeys(Object.keys(value), CONVERSATION_FRIEND_KEYS) &&
-		isRequiredSessionText(value.displayName, 128) &&
+		isSafeConversationField(value.displayName, 128) &&
 		isSafeAvatarUrl(value.avatarUrl)
 	)
 }
@@ -540,14 +541,18 @@ function isConversationMessage(value: unknown): boolean {
 		isRecord(value) &&
 		sameKeys(Object.keys(value), CONVERSATION_MESSAGE_KEYS) &&
 		(value.direction === 'incoming' || value.direction === 'outgoing') &&
-		isRequiredSessionText(value.senderDisplayName, 128) &&
-		isSessionText(value.visibleTime, 128) &&
+		isSafeConversationField(value.senderDisplayName, 128) &&
+		(value.visibleTime === null || isSafeConversationField(value.visibleTime, 128)) &&
 		isSafeConversationText(value.text)
 	)
 }
 
 function isSafeConversationText(value: unknown): value is string {
-	return isRequiredSessionText(value, 8000) && !/(?:https?:\/\/|\bwww\.|mailto:)/i.test(value)
+	return isSafeConversationField(value, 8000)
+}
+
+function isSafeConversationField(value: unknown, maxLength: number): value is string {
+	return isRequiredSessionText(value, maxLength) && !containsUrlLikeText(value)
 }
 
 function isSessionText(value: unknown, maxLength = 128): value is string | null {
