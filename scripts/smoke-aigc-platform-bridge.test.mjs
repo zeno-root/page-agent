@@ -8,16 +8,21 @@ test('requires an approved loopback origin and resolves the extension path', () 
 		parseBridgeSmokeOptions([
 			'--base-url=http://127.0.0.1:4800/page-agent',
 			'--extension-path=extension-build',
+			'--report-path=bridge-report.json',
 		], '/tmp/work'),
 		{
 			baseUrl: 'http://127.0.0.1:4800/page-agent',
 			extensionPath: '/tmp/work/extension-build',
+			reportPath: '/tmp/work/bridge-report.json',
 		}
 	)
 	assert.throws(
-		() => parseBridgeSmokeOptions(['--base-url=https://attacker.example/']),
+		() => parseBridgeSmokeOptions([
+			'--base-url=https://attacker.example/', '--report-path=report.json',
+		]),
 		/approved loopback/
 	)
+	assert.throws(() => parseBridgeSmokeOptions([]), /requires --report-path/)
 })
 
 test('derives a stable Chrome extension id from the manifest key', () => {

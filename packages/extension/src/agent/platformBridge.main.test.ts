@@ -69,4 +69,24 @@ describe('main world platform bridge v2', () => {
 		factory.dispose()
 		expect(windowRef.listeners.size).toBe(0)
 	})
+
+	it('times out and cleans an execute operation that never reaches a terminal response', async () => {
+		const windowRef = new FakeWindow()
+		const scheduled: (() => void)[] = []
+		const clearTimeout = vi.fn()
+		const factory = installPlatformBridgeMain(windowRef as unknown as Window, 'https://dev.indofun.ai', {
+			setTimeout: vi.fn((callback) => { scheduled.push(callback); return scheduled.length }),
+			clearTimeout,
+		})
+		const session = factory.bindSession({ bridgeSessionId: 'session-1', clientInstanceId: 'client-1' })
+		const execution = session.execute({
+			requestId: 'request-timeout', clientInstanceId: 'client-1', task: 'read title',
+			config: { baseURL: '/api', model: 'gpt' },
+		})
+		expect(scheduled).toHaveLength(1)
+		scheduled[0]()
+		await expect(execution).rejects.toMatchObject({ code: 'PAGE_AGENT_TASK_INTERRUPTED' })
+		expect(clearTimeout).toHaveBeenCalledTimes(1)
+		factory.dispose()
+	})
 })

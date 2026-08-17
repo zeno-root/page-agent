@@ -88,6 +88,17 @@ export function createTaskLeaseManager(deps: {
 						existing.clientInstanceId === input.clientInstanceId
 					return { acquired: duplicate, duplicate, lease: existing }
 				}
+				const terminal = (await readTombstones()).find(
+					(entry) => entry.requestId === input.requestId
+				)
+				if (terminal) {
+					return {
+						acquired: false,
+						duplicate: terminal.clientInstanceId === input.clientInstanceId,
+						terminalState: terminal.state,
+						lease: null,
+					}
+				}
 				const timestamp = deps.now()
 				const lease: TaskLease = {
 					requestId: input.requestId,

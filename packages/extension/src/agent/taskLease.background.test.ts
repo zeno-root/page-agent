@@ -24,7 +24,7 @@ describe('global Page Agent task lease', () => {
 			manager.acquire({ requestId: 'request-2', clientInstanceId: 'client-2' }),
 		])
 		expect([first.acquired, second.acquired]).toEqual([true, false])
-		expect(second.lease.requestId).toBe('request-1')
+		expect(second.lease?.requestId).toBe('request-1')
 
 		const duplicate = await manager.acquire({ requestId: 'request-1', clientInstanceId: 'client-1' })
 		expect(duplicate).toMatchObject({ acquired: true, duplicate: true })
@@ -54,6 +54,13 @@ describe('global Page Agent task lease', () => {
 		await manager.acquire({ requestId: 'request-1', clientInstanceId: 'client-1' })
 		await manager.finalize('request-1', 'completed')
 		await expect(manager.status('request-1')).resolves.toBe('completed')
+		await expect(manager.acquire({ requestId: 'request-1', clientInstanceId: 'client-1' }))
+			.resolves.toEqual({
+				acquired: false,
+				duplicate: true,
+				terminalState: 'completed',
+				lease: null,
+			})
 		await expect(manager.release('request-1')).resolves.toBeUndefined()
 		await expect(manager.release('request-1')).resolves.toBeUndefined()
 	})

@@ -97,6 +97,17 @@ export function createPlatformBridgeContentHandler(deps: {
 				post(request, 'result', { payload: { state: 'running', duplicate: true, reconciled: true } })
 				return
 			}
+			if (
+				lease?.duplicate === true && lease?.acquired === false &&
+				(lease?.terminalState === 'completed' || lease?.terminalState === 'interrupted')
+			) {
+				post(request, 'result', { payload: {
+					state: lease.terminalState,
+					duplicate: true,
+					reconciled: true,
+				} })
+				return
+			}
 			if (lease?.acquired !== true) {
 				post(request, 'error', { errorCode: 'PAGE_AGENT_BUSY' })
 				return

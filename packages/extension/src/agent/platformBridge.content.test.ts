@@ -94,4 +94,28 @@ describe('isolated content platform bridge v2', () => {
 		})
 		expect(executeTask).not.toHaveBeenCalled()
 	})
+
+	it('returns terminal reconciliation without replaying a completed request', async () => {
+		const windowRef = new FakeWindow()
+		const sendRuntimeMessage = vi.fn(async (message: any) => {
+			if (message.type === 'PAGE_AGENT_BRIDGE_SESSION_VALIDATE_V2') return { ok: true }
+			return { acquired: false, duplicate: true, terminalState: 'completed', lease: null }
+		})
+		const executeTask = vi.fn()
+		const handler = createPlatformBridgeContentHandler({
+			windowRef: windowRef as unknown as Window,
+			origin: 'https://dev.indofun.ai', sendRuntimeMessage, executeTask,
+			stopTask: vi.fn(), saveAppearance: vi.fn(async () => undefined),
+		})
+		const event = request('execute', 'request-1', {
+			task: 'read title', config: { baseURL: '/api', model: 'gpt' },
+		})
+		event.source = windowRef
+		await handler(event as unknown as MessageEvent)
+		expect(windowRef.posted[0]).toMatchObject({
+			action: 'result',
+			payload: { state: 'completed', duplicate: true, reconciled: true },
+		})
+		expect(executeTask).not.toHaveBeenCalled()
+	})
 })

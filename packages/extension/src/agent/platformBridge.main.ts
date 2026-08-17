@@ -109,11 +109,15 @@ export function installPlatformBridgeMain(
 						callbacks,
 						timeoutId: null,
 					}
-					if (action !== 'execute') {
-						pending.timeoutId = setTimer(() => {
-							finish(pending, reject, stableError('PAGE_AGENT_BRIDGE_HEARTBEAT_TIMEOUT'))
-						}, 5_000)
-					}
+					pending.timeoutId = setTimer(() => {
+						finish(
+							pending,
+							reject,
+							stableError(action === 'execute'
+								? 'PAGE_AGENT_TASK_INTERRUPTED'
+								: 'PAGE_AGENT_BRIDGE_HEARTBEAT_TIMEOUT')
+						)
+					}, action === 'execute' ? 30 * 60_000 : 5_000)
 					operations.set(operationId, pending)
 					ownedOperations.add(operationId)
 					windowRef.postMessage({
