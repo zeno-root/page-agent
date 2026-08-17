@@ -11,6 +11,8 @@ export interface DiscordRiskyActionInput {
 	content: string | null
 	/** Exact non-display value used only to bind the action in memory. */
 	bindingValue?: string
+	/** Opaque friend target produced by the current Discord conversation read. */
+	targetRef?: string
 }
 
 export interface DiscordRiskConfirmation extends Omit<DiscordRiskyActionInput, 'bindingValue'> {
@@ -26,6 +28,7 @@ export interface DiscordConfirmationAuthorization {
 	targetSummary: string
 	content: string | null
 	bindingValue: string | null
+	targetRef: string | null
 }
 
 type Decision = 'pending' | 'approved'
@@ -114,6 +117,7 @@ export class DiscordConfirmationGate {
 			targetSummary: this.active.confirmation.targetSummary,
 			content: this.active.confirmation.content,
 			bindingValue: this.active.bindingValue,
+			targetRef: this.active.confirmation.targetRef ?? null,
 		}
 	}
 
@@ -191,7 +195,7 @@ export class DiscordConfirmationGate {
 function canonicalBinding(input: DiscordRiskyActionInput): string {
 	return JSON.stringify([
 		input.taskId, input.connectionId, input.tabId, input.actionType, input.targetSummary,
-		input.content, input.bindingValue ?? null,
+		input.content, input.bindingValue ?? null, input.targetRef ?? null,
 	])
 }
 

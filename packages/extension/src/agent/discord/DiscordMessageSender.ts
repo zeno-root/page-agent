@@ -34,16 +34,23 @@ export async function sendDiscordDirectMessage(
 	if (!composer) return unknown()
 	const view = input.document.defaultView
 	if (!view) return unknown()
+	// Never replace a user's draft. A non-empty textbox is a deterministic local
+	// refusal, rather than a best-effort attempt to restore the draft later.
+	if (composer.textContent !== '') return failed('DISCORD_SEND_COMPOSER_NOT_EMPTY')
+	const outgoingBefore = snapshotOutgoingRows(input.document, channelId)
 
 	composer.focus()
+	composer.dispatchEvent(new view.Event('beforeinput', { bubbles: true, cancelable: true, composed: true }))
 	composer.textContent = input.message
 	composer.dispatchEvent(new view.Event('input', { bubbles: true, composed: true }))
-	if (!composer.isConnected || composer.textContent !== input.message) return unknown()
+	// Do not press Enter after a framework, extension, or page mutation changed
+	// what is in the composer. This is deliberately conservative.
+	if (!composer.isConnected || !isCurrentComposer(input.document, composer, channelId) || composer.textContent !== input.message) return unknown()
 
 	composer.dispatchEvent(new view.KeyboardEvent('keydown', {
 		key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, composed: true,
 	}))
-	return observeOutcome(input.document, composer, channelId, input.message, input.observationTimeoutMs)
+	return observeOutcome(input.document, composer, channelId, input.message, outgoingBefore, input.observationTimeoutMs)
 }
 
 function validInput(input: DiscordDirectMessageSendInput): boolean {
@@ -97,13 +104,14 @@ async function observeOutcome(
 	composer: HTMLElement,
 	channelId: string,
 	message: string,
+	outgoingBefore: OutgoingRowSnapshot,
 	timeoutMs: number | undefined
 ): Promise<DiscordSendResult> {
 	const timeout = boundedTimeout(timeoutMs)
 	const classify = (): DiscordSendResult | null => {
 		if (!composer.isConnected || !isCurrentComposer(document, composer, channelId)) return unknown()
 		if (deterministicRejection(composer, channelId)) return failed('DISCORD_SEND_REJECTED')
-		if (composer.textContent === '' && hasExactOutgoingMessage(document, channelId, message)) {
+		if (composer.textContent === '' && hasNewExactOutgoingMessage(document, channelId, message, outgoingBefore)) {
 			return { status: 'sent', observedAt: new Date().toISOString() }
 		}
 		return null
@@ -154,19 +162,54 @@ function deterministicRejection(composer: HTMLElement, channelId: string): boole
 		composer.closest(`[data-channel-id="${channelId}"]`)?.getAttribute('data-send-state') === 'failed'
 }
 
-function hasExactOutgoingMessage(document: Document, channelId: string, message: string): boolean {
-	const containers = [...document.querySelectorAll<HTMLElement>('[data-list-id="chat-messages"][data-channel-id]')].filter((container) =>
-		container.getAttribute('data-channel-id') === channelId &&
-		!container.closest('[role="dialog"]') && isVisibleDiscordElement(container)
-	)
-	if (containers.length !== 1) return false
-	for (const row of containers[0]!.querySelectorAll<HTMLElement>('[data-message-direction="outgoing"], [data-is-self="true"]')) {
-		if (!isVisibleDiscordElement(row)) continue
+interface OutgoingRowSnapshot {
+	elements: Set<HTMLElement>
+	stableIds: Set<string>
+}
+
+function snapshotOutgoingRows(document: Document, channelId: string): OutgoingRowSnapshot {
+	const elements = new Set(outgoingRows(document, channelId))
+	return {
+		elements,
+		stableIds: new Set([...elements].map(stableOutgoingRowId).filter((value): value is string => value !== null)),
+	}
+}
+
+function hasNewExactOutgoingMessage(
+	document: Document,
+	channelId: string,
+	message: string,
+	before: OutgoingRowSnapshot
+): boolean {
+	for (const row of outgoingRows(document, channelId)) {
+		// A recycled/pre-existing row is ambiguous even if its text now happens to
+		// match; it cannot prove that this Enter produced a new outgoing message.
+		if (before.elements.has(row)) continue
+		const stableId = stableOutgoingRowId(row)
+		if (stableId !== null && before.stableIds.has(stableId)) continue
 		for (const content of row.querySelectorAll<HTMLElement>('[class*="messageContent_"], [data-message-content]')) {
 			if (isVisibleDiscordElement(content) && content.textContent === message) return true
 		}
 	}
 	return false
+}
+
+function outgoingRows(document: Document, channelId: string): HTMLElement[] {
+	const containers = [...document.querySelectorAll<HTMLElement>('[data-list-id="chat-messages"][data-channel-id]')].filter((container) =>
+		container.getAttribute('data-channel-id') === channelId &&
+		!container.closest('[role="dialog"]') && isVisibleDiscordElement(container)
+	)
+	if (containers.length !== 1) return []
+	return [...containers[0]!.querySelectorAll<HTMLElement>('[data-message-direction="outgoing"], [data-is-self="true"]')]
+		.filter((row) => isVisibleDiscordElement(row))
+}
+
+function stableOutgoingRowId(row: HTMLElement): string | null {
+	for (const name of ['data-message-id', 'data-list-item-id', 'id']) {
+		const value = row.getAttribute(name)
+		if (value) return `${name}:${value}`
+	}
+	return null
 }
 
 function failed(errorCode: string): DiscordSendResult {

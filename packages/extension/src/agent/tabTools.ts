@@ -24,8 +24,11 @@ interface TabTool {
  * Create tab control tools bound to a TabsManager instance.
  * These tools are injected into PageAgentCore via customTools config.
  */
-export function createTabTools(tabsController: TabsController): Record<string, TabTool> {
-	return {
+export function createTabTools(
+	tabsController: TabsController,
+	options: { sendDiscordDirectMessage?: (input: { targetRef: string; conversationNonce: string; message: string }) => Promise<unknown> } = {}
+): Record<string, TabTool> {
+	const tools: Record<string, TabTool> = {
 		list_tabs: {
 			description:
 				'List all tabs currently tracked by Page Agent in this browser window, including tab IDs, titles, URLs, load status, and current target marker.',
@@ -199,4 +202,21 @@ export function createTabTools(tabsController: TabsController): Record<string, T
 			},
 		},
 	}
+	if (options.sendDiscordDirectMessage) {
+		tools.send_discord_direct_message = {
+			description: 'Send one exact direct message only after the user approves the displayed recipient and full message. Requires the current friend target reference and current conversation nonce from a successful conversation read.',
+			inputSchema: z.object({
+				target_ref: z.string().regex(/^dm_[A-Za-z0-9_-]{1,124}$/),
+				conversation_nonce: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+				message: z.string().min(1).max(2_000),
+			}),
+			execute: async (input: unknown) => {
+				const value = input as { target_ref: string; conversation_nonce: string; message: string }
+				return JSON.stringify(await options.sendDiscordDirectMessage!({
+					targetRef: value.target_ref, conversationNonce: value.conversation_nonce, message: value.message,
+				}))
+			},
+		}
+	}
+	return tools
 }

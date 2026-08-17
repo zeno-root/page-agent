@@ -13,6 +13,21 @@ type PrivateAccountFingerprint = readonly [
 	avatarUrl: string | null,
 ]
 
+type ConversationBinding = {
+	targetRef: string
+	conversationNonce: string
+	route: string
+	target: Element
+	messageContainer: HTMLElement
+	composer: HTMLElement
+	account: PrivateAccountFingerprint
+	targetSummary: string
+}
+
+export type DiscordConversationContentHandler = ((message: unknown) => unknown | undefined) & {
+	dispose(): void
+}
+
 export function createDiscordConversationContentHandler({
 	document,
 	location,
@@ -21,14 +36,56 @@ export function createDiscordConversationContentHandler({
 	document: Document
 	location: Location
 	registry: DiscordTargetRegistry
-}) {
+}): DiscordConversationContentHandler {
 	let indexedAccountFingerprint: PrivateAccountFingerprint | null = null
-	let currentConversation: { targetRef: string; conversationNonce: string } | null = null
-	return (message: unknown): unknown | undefined => {
+	let currentConversation: ConversationBinding | null = null
+	let bindingObserver: MutationObserver | null = null
+	const invalidate = () => {
+		currentConversation = null
+		bindingObserver?.disconnect()
+		bindingObserver = null
+	}
+	const validateBinding = (): boolean => {
+		const binding = currentConversation
+		if (!binding) return false
+		if (currentRoute(document) !== binding.route || !binding.target.isConnected ||
+			!binding.messageContainer.isConnected || !binding.composer.isConnected ||
+			registry.resolveFriend(binding.targetRef) !== binding.target ||
+			!sameDiscordAccount(binding.account, observeDiscordDocument(document, location))) {
+			invalidate()
+			return false
+		}
+		const channelId = channelIdForTarget(binding.target)
+		if (!channelId || currentMessageContainer(document, channelId) !== binding.messageContainer ||
+			currentComposer(document, channelId) !== binding.composer) {
+			invalidate()
+			return false
+		}
+		return true
+	}
+	const lifecycleInvalidate = () => invalidate()
+	const window = document.defaultView
+	window?.addEventListener('popstate', lifecycleInvalidate)
+	window?.addEventListener('hashchange', lifecycleInvalidate)
+	window?.addEventListener('pagehide', lifecycleInvalidate)
+	const history = window?.history
+	const originalPushState = history?.pushState
+	const originalReplaceState = history?.replaceState
+	if (history && originalPushState && originalReplaceState) {
+		history.pushState = function (...args) {
+			lifecycleInvalidate()
+			return originalPushState.apply(this, args)
+		}
+		history.replaceState = function (...args) {
+			lifecycleInvalidate()
+			return originalReplaceState.apply(this, args)
+		}
+	}
+	const handler = ((message: unknown): unknown | undefined => {
 		if (!isTrustedDiscordLocation(location)) return
 		if (isDiscordSessionsScanMessage(message)) {
 			indexedAccountFingerprint = null
-			currentConversation = null
+			invalidate()
 			const snapshot = observeDiscordSessionIndex(document, { generation: message.generation, registry })
 			indexedAccountFingerprint = accountFingerprint(observeDiscordDocument(document, location))
 			return snapshot
@@ -39,10 +96,7 @@ export function createDiscordConversationContentHandler({
 					return { errorCode: 'DISCORD_CONVERSATION_ACCOUNT_CHANGED' }
 				}
 				const snapshot = readDiscordConversation(document, { ...message, registry })
-				currentConversation = {
-					targetRef: snapshot.targetRef,
-					conversationNonce: snapshot.conversationNonce,
-				}
+				installBinding(snapshot.targetRef, snapshot.conversationNonce)
 				return snapshot
 			} catch (error) {
 				const errorCode = typeof (error as { code?: unknown })?.code === 'string'
@@ -51,17 +105,105 @@ export function createDiscordConversationContentHandler({
 				return { errorCode: normalizeConversationError(errorCode) }
 			}
 		}
+		if (isDiscordDirectMessagePrepareMessage(message)) {
+			if (!currentConversation || currentConversation.targetRef !== message.targetRef ||
+				currentConversation.conversationNonce !== message.conversationNonce || !validateBinding()) {
+				return failed('DISCORD_SEND_CONVERSATION_STALE')
+			}
+			return { targetSummary: currentConversation.targetSummary }
+		}
 		if (!isDiscordDirectMessageSendMessage(message)) return
 		if (!sameDiscordAccount(indexedAccountFingerprint, observeDiscordDocument(document, location))) {
-			return { errorCode: 'DISCORD_SEND_ACCOUNT_CHANGED' }
+			invalidate()
+			return failed('DISCORD_SEND_ACCOUNT_CHANGED')
 		}
 		if (!currentConversation || currentConversation.targetRef !== message.targetRef ||
-			currentConversation.conversationNonce !== message.conversationNonce) {
-			return { errorCode: 'DISCORD_SEND_CONVERSATION_STALE' }
+			currentConversation.conversationNonce !== message.conversationNonce || !validateBinding()) {
+			return failed('DISCORD_SEND_CONVERSATION_STALE')
 		}
-		currentConversation = null
+		invalidate()
 		return sendDiscordDirectMessage({ ...message, document, registry })
+	}) as DiscordConversationContentHandler
+	handler.dispose = () => {
+		invalidate()
+		window?.removeEventListener('popstate', lifecycleInvalidate)
+		window?.removeEventListener('hashchange', lifecycleInvalidate)
+		window?.removeEventListener('pagehide', lifecycleInvalidate)
+		if (history && history.pushState !== originalPushState) history.pushState = originalPushState!
+		if (history && history.replaceState !== originalReplaceState) history.replaceState = originalReplaceState!
 	}
+	return handler
+
+	function installBinding(targetRef: string, conversationNonce: string): void {
+		invalidate()
+		const target = registry.resolveFriend(targetRef)
+		const channelId = target ? channelIdForTarget(target) : null
+		const messageContainer = channelId ? currentMessageContainer(document, channelId) : null
+		const composer = channelId ? currentComposer(document, channelId) : null
+		const account = indexedAccountFingerprint
+		const route = currentRoute(document)
+		if (!target || !channelId || !messageContainer || !composer || !account || !route) return
+		const targetSummary = friendSummary(target)
+		if (!targetSummary) return
+		currentConversation = { targetRef, conversationNonce, route, target, messageContainer, composer, account, targetSummary }
+		const Observer = document.defaultView?.MutationObserver
+		if (!Observer) {
+			invalidate()
+			return
+		}
+		bindingObserver = new Observer(() => { validateBinding() })
+		bindingObserver.observe(document.body, {
+			childList: true, subtree: true, characterData: true, attributes: true,
+			attributeFilter: ['aria-current', 'data-active', 'data-channel-id', 'contenteditable'],
+		})
+	}
+}
+
+function friendSummary(target: Element): string | null {
+	const name = target.querySelector('[class*="name_"], [class*="title_"]')?.textContent?.replace(/\s+/g, ' ').trim()
+	if (!name || name.length > 128 || /[\u0000-\u001f\u007f-\u009f]/.test(name)) return null
+	return `Direct message with ${name}`
+}
+
+function isDiscordDirectMessagePrepareMessage(value: unknown): value is {
+	type: 'DISCORD_DIRECT_MESSAGE_PREPARE_V1'; targetRef: string; conversationNonce: string
+} {
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+	const request = value as Record<string, unknown>
+	return Object.keys(request).sort().join('\n') === ['conversationNonce', 'targetRef', 'type'].join('\n') &&
+		request.type === 'DISCORD_DIRECT_MESSAGE_PREPARE_V1' &&
+		typeof request.targetRef === 'string' && /^dm_[A-Za-z0-9_-]{1,124}$/.test(request.targetRef) &&
+		typeof request.conversationNonce === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(request.conversationNonce)
+}
+
+function channelIdForTarget(target: Element): string | null {
+	return /^private-channels___(\d+)$/.exec(target.getAttribute('data-list-item-id') ?? '')?.[1] ?? null
+}
+
+function currentRoute(document: Document): string | null {
+	try {
+		const path = document.defaultView?.location.pathname ?? ''
+		return /^\/channels\/@me\/\d+\/?$/.test(path) ? path : null
+	} catch {
+		return null
+	}
+}
+
+function currentMessageContainer(document: Document, channelId: string): HTMLElement | null {
+	const containers = [...document.querySelectorAll<HTMLElement>('[data-list-id="chat-messages"][data-channel-id]')]
+		.filter((element) => element.isConnected && element.getAttribute('data-channel-id') === channelId)
+	return containers.length === 1 ? containers[0]! : null
+}
+
+function currentComposer(document: Document, channelId: string): HTMLElement | null {
+	const composers = [...document.querySelectorAll<HTMLElement>('[role="textbox"][contenteditable="true"]')]
+		.filter((element) => element.isConnected &&
+			(element.getAttribute('data-channel-id') ?? element.closest('[data-channel-id]')?.getAttribute('data-channel-id')) === channelId)
+	return composers.length === 1 ? composers[0]! : null
+}
+
+function failed(errorCode: string) {
+	return { status: 'failed' as const, errorCode }
 }
 
 function isDiscordDirectMessageSendMessage(value: unknown): value is {

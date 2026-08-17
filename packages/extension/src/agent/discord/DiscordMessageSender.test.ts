@@ -52,6 +52,42 @@ describe('sendDiscordDirectMessage', () => {
 		})
 	})
 
+	it('does not mistake a historical identical outgoing row for this send attempt', async () => {
+		const harness = fixture((composer) => { composer.textContent = '' })
+		const input = {
+			...harness,
+			targetRef: 'dm_friend',
+			conversationNonce: 'conversation_1',
+			message: 'draft reply',
+			authorizationToken: 'authorization_1',
+			observationTimeoutMs: 10,
+		}
+		const history = input.document.createElement('li')
+		history.setAttribute('data-message-direction', 'outgoing')
+		history.innerHTML = '<div class="messageContent_v1">draft reply</div>'
+		input.document.querySelector('[data-list-id="chat-messages"]')!.append(history)
+		input.composer.addEventListener('keydown', () => {
+			input.composer.textContent = ''
+		})
+
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'unknown', errorCode: 'DISCORD_SEND_RESULT_UNKNOWN',
+		})
+	})
+
+	it('refuses to overwrite a visible pre-existing composer draft', async () => {
+		const input = valid()
+		input.composer.textContent = 'my unsent draft'
+		let enterCount = 0
+		input.composer.addEventListener('keydown', () => { enterCount += 1 })
+
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'failed', errorCode: 'DISCORD_SEND_COMPOSER_NOT_EMPTY',
+		})
+		expect(enterCount).toBe(0)
+		expect(input.composer.textContent).toBe('my unsent draft')
+	})
+
 	it('fails closed before input for stale, non-friend, malformed, or unsafe targets', async () => {
 		const stale = valid()
 		await expect(sendDiscordDirectMessage({ ...stale, targetRef: 'dm_missing' })).resolves.toEqual({

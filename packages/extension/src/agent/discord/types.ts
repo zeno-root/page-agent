@@ -55,6 +55,11 @@ export interface DiscordBrowserApi {
 					deadlineAt: number
 				  }
 				| {
+						type: 'DISCORD_DIRECT_MESSAGE_PREPARE_V1'
+						targetRef: string
+						conversationNonce: string
+					  }
+				| {
 						type: 'DISCORD_DIRECT_MESSAGE_SEND_V1'
 						targetRef: string
 						conversationNonce: string

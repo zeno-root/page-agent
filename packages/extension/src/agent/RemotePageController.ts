@@ -7,6 +7,7 @@ import type {
 	DiscordRiskConfirmation,
 	DiscordRiskyActionInput,
 } from './discord/DiscordConfirmationGate'
+import type { DiscordSendResult } from './discord/types'
 import {
 	EXECUTE_JAVASCRIPT_MAX_RESULT_LENGTH,
 	EXECUTE_JAVASCRIPT_TIMEOUT_MS,
@@ -241,6 +242,65 @@ export class RemotePageController {
 		})
 	}
 
+	/**
+	 * The only agent-exposed Discord direct-message mutation. It intentionally
+	 * bypasses PageController dispatch: a generic action name would otherwise
+	 * resolve to a nonexistent DOM-controller method.
+	 */
+	async sendDiscordDirectMessage(input: {
+		targetRef: string
+		conversationNonce: string
+		message: string
+	}): Promise<DiscordSendResult> {
+		if (!this.currentTabId || !validDirectMessageInput(input) || !isDiscordPageUrl(await this.getCurrentUrl())) {
+			return directMessageFailed('DISCORD_SEND_TARGET_STALE')
+		}
+		const confirmation = this.discordConfirmation
+		const context = confirmation?.getTaskContext()
+		if (!confirmation || !context || context.tabId !== this.currentTabId) {
+			return directMessageFailed('PAGE_AGENT_CONFIRMATION_REQUIRED')
+		}
+		const prepared = await sendRuntimeMessage({
+			type: 'DISCORD_DIRECT_MESSAGE_PREPARE_V1', tabId: context.tabId,
+			targetRef: input.targetRef, conversationNonce: input.conversationNonce,
+		})
+		if (!isDirectMessagePreparationResponse(prepared)) return directMessageFailed('DISCORD_SEND_CONVERSATION_STALE')
+		const actionType = classifyDiscordAction({ action: 'send_discord_direct_message' })
+		if (actionType === 'safe') return directMessageFailed('PAGE_AGENT_CONFIRMATION_REQUIRED')
+		const risky: DiscordRiskyActionInput = {
+			taskId: context.taskId, connectionId: context.connectionId, tabId: context.tabId,
+			actionType,
+			targetSummary: prepared.targetSummary, contentSummary: `${input.message.length} characters`,
+			content: input.message, bindingValue: input.conversationNonce, targetRef: input.targetRef,
+		}
+		this.sensitiveDiscordMutation = true
+		try {
+			const existing = confirmation.gate.current()
+			const pending = confirmation.gate.prepare(risky)
+			if (!existing) confirmation.onConfirmationRequired(pending)
+			await confirmation.gate.waitForDecision(risky)
+			await confirmation.assertTargetCurrent?.()
+			const current = await sendRuntimeMessage({
+				type: 'DISCORD_DIRECT_MESSAGE_PREPARE_V1', tabId: context.tabId,
+				targetRef: input.targetRef, conversationNonce: input.conversationNonce,
+			})
+			if (!isDirectMessagePreparationResponse(current) || current.targetSummary !== prepared.targetSummary) {
+				throw confirmationCodeError('PAGE_AGENT_CONFIRMATION_TARGET_CHANGED')
+			}
+			const authorizationToken = confirmation.gate.consume(risky)
+			const response = await sendRuntimeMessage({
+				type: 'DISCORD_DIRECT_MESSAGE_SEND_V1', tabId: context.tabId,
+				targetRef: input.targetRef, conversationNonce: input.conversationNonce,
+				message: input.message, authorizationToken,
+			})
+			return isDirectMessageSendResponse(response)
+				? response.result
+				: directMessageFailed('DISCORD_SEND_RESULT_UNKNOWN')
+		} catch (error) {
+			return directMessageFailed(errorCode(error))
+		}
+	}
+
 	/** @note Managed by content script via storage polling. */
 	async showMask(): Promise<void> {}
 	/** @note Managed by content script via storage polling. */
@@ -365,6 +425,32 @@ export class RemotePageController {
 			adapterRisk: description.adapterRisk ?? undefined,
 		}
 	}
+}
+
+function sendRuntimeMessage(message: unknown): Promise<unknown> {
+	return chrome.runtime.sendMessage(message).catch(() => null)
+}
+
+function validDirectMessageInput(input: { targetRef: string; conversationNonce: string; message: string }): boolean {
+	return /^dm_[A-Za-z0-9_-]{1,124}$/.test(input.targetRef) &&
+		/^[A-Za-z0-9_-]{1,128}$/.test(input.conversationNonce) &&
+		typeof input.message === 'string' && input.message.length > 0 && input.message.length <= 2_000 &&
+		!/[\u0000-\u001f\u007f-\u009f]/.test(input.message)
+}
+
+function isDirectMessagePreparationResponse(value: unknown): value is { success: true; targetSummary: string } {
+	return Boolean(value && typeof value === 'object' && (value as any).success === true &&
+		typeof (value as any).targetSummary === 'string' && (value as any).targetSummary.length > 0)
+}
+
+function isDirectMessageSendResponse(value: unknown): value is { success: true; result: DiscordSendResult } {
+	if (!value || typeof value !== 'object' || (value as any).success !== true) return false
+	const result = (value as any).result
+	return result?.status === 'sent' || result?.status === 'unknown' || result?.status === 'failed'
+}
+
+function directMessageFailed(errorCode: string): DiscordSendResult {
+	return { status: 'failed', errorCode }
 }
 
 interface DomActionReturn {

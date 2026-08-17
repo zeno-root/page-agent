@@ -124,12 +124,20 @@ describe('DiscordConfirmationGate', () => {
 			content: 'exact draft',
 			contentSummary: '12 characters',
 			bindingValue: 'conversation_1',
+			targetRef: 'dm_current_friend',
 		})
 		gate.prepare(approved)
 		gate.resolve({ confirmationId: 'c1', decision: 'approve' })
 
 		expectCode(
 			() => gate.consume({ ...approved, bindingValue: 'conversation_2' }),
+			'PAGE_AGENT_CONFIRMATION_TARGET_CHANGED'
+		)
+		const changedTarget = new DiscordConfirmationGate({ createId: () => 'c-target' })
+		changedTarget.prepare(approved)
+		changedTarget.resolve({ confirmationId: 'c-target', decision: 'approve' })
+		expectCode(
+			() => changedTarget.consume({ ...approved, targetRef: 'dm_other_friend' }),
 			'PAGE_AGENT_CONFIRMATION_TARGET_CHANGED'
 		)
 
@@ -150,6 +158,7 @@ describe('DiscordConfirmationGate', () => {
 			confirmationId: 'c1', tabId: 7, actionType: 'send_message',
 			targetSummary: 'Alpha direct-message composer', content: 'exact draft',
 			bindingValue: 'conversation_1',
+			targetRef: null,
 		})
 	})
 

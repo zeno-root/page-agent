@@ -107,6 +107,7 @@ export function handleDiscordTabsScanMessage(
 		!isTargetSnapshotMessage(message) &&
 		!isSessionsScanMessage(message) &&
 		!isConversationReadMessage(message) &&
+		!isDirectMessagePrepareMessage(message) &&
 		!isDirectMessageSendMessage(message)
 	)
 		return
@@ -134,6 +135,12 @@ export function handleDiscordTabsScanMessage(
 							? { success: false, error: snapshot }
 							: { success: true, snapshot }
 					)
+					: message.type === 'DISCORD_DIRECT_MESSAGE_PREPARE_V1'
+						? getDiscordDirectMessagePreparation(browserApi, message).then((preparation) =>
+							typeof preparation === 'string'
+								? { success: false, error: preparation }
+								: { success: true, targetSummary: preparation.targetSummary }
+						)
 					: message.type === 'DISCORD_DIRECT_MESSAGE_SEND_V1'
 						? getDiscordDirectMessageSendResult(browserApi, message).then((result) => ({ success: true, result }))
 					: getDiscordTabSnapshot(browserApi, message.tabId).then((snapshot) =>
@@ -176,6 +183,7 @@ async function getDiscordDirectMessageSendResult(
 		authorizationToken: request.authorizationToken,
 		message: request.message,
 		conversationNonce: request.conversationNonce,
+		targetRef: request.targetRef,
 	})) return { status: 'failed', errorCode: 'PAGE_AGENT_CONFIRMATION_REQUIRED' }
 	const queriedTabs = await browserApi.tabs.query({ url: DISCORD_URL_PATTERNS })
 	const tab = queriedTabs.find(
@@ -199,6 +207,26 @@ async function getDiscordDirectMessageSendResult(
 			: { status: 'unknown', errorCode: 'DISCORD_SEND_RESULT_UNKNOWN' }
 	} catch {
 		return { status: 'unknown', errorCode: 'DISCORD_SEND_RESULT_UNKNOWN' }
+	}
+}
+
+async function getDiscordDirectMessagePreparation(
+	browserApi: DiscordBrowserApi,
+	request: { tabId: number; targetRef: string; conversationNonce: string }
+): Promise<{ targetSummary: string } | 'DISCORD_SEND_CONVERSATION_STALE' | 'DISCORD_SEND_TARGET_STALE'> {
+	const tabs = await browserApi.tabs.query({ url: DISCORD_URL_PATTERNS })
+	const tab = tabs.find((candidate): candidate is DiscordBrowserTab & { id: number; windowId: number } =>
+		candidate.id === request.tabId && hasTabCoordinates(candidate) && isDirectMessageUrl(candidate.url)
+	)
+	if (!tab) return 'DISCORD_SEND_TARGET_STALE'
+	try {
+		const response = await withTimeout(browserApi.tabs.sendMessage(tab.id, {
+			type: 'DISCORD_DIRECT_MESSAGE_PREPARE_V1', targetRef: request.targetRef,
+			conversationNonce: request.conversationNonce,
+		}), TAB_SCAN_TIMEOUT_MS)
+		return isDirectMessagePreparation(response) ? response : 'DISCORD_SEND_CONVERSATION_STALE'
+	} catch {
+		return 'DISCORD_SEND_CONVERSATION_STALE'
 	}
 }
 
@@ -443,6 +471,22 @@ function isDirectMessageSendMessage(
 		typeof value.authorizationToken === 'string' && value.authorizationToken.length > 0 &&
 		value.authorizationToken.length <= 256 && !/\s|[\u0000-\u001f\u007f-\u009f]/.test(value.authorizationToken)
 	)
+}
+
+function isDirectMessagePrepareMessage(value: unknown): value is {
+	type: 'DISCORD_DIRECT_MESSAGE_PREPARE_V1'; tabId: number; targetRef: string; conversationNonce: string
+} {
+	if (!isRecord(value) || !sameKeys(Object.keys(value), ['conversationNonce', 'tabId', 'targetRef', 'type'])) return false
+	return value.type === 'DISCORD_DIRECT_MESSAGE_PREPARE_V1' &&
+		Number.isSafeInteger(value.tabId) && Number(value.tabId) > 0 &&
+		typeof value.targetRef === 'string' && /^dm_[A-Za-z0-9_-]{1,124}$/.test(value.targetRef) &&
+		typeof value.conversationNonce === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value.conversationNonce)
+}
+
+function isDirectMessagePreparation(value: unknown): value is { targetSummary: string } {
+	return isRecord(value) && sameKeys(Object.keys(value), ['targetSummary']) &&
+		typeof value.targetSummary === 'string' && value.targetSummary.length > 0 &&
+		value.targetSummary.length <= 512 && !/[\u0000-\u001f\u007f-\u009f]/.test(value.targetSummary)
 }
 
 function isDiscordSendResult(value: unknown): value is DiscordSendResult {

@@ -161,7 +161,9 @@ export class MultiPageAgent extends PageAgentCore {
 				assertTargetCurrent: targetBinding ? () => targetBinding.assertCurrent() : undefined,
 			},
 		})
-		const customTools = createTabTools(tabsController)
+		const customTools = createTabTools(tabsController, {
+			sendDiscordDirectMessage: (input) => pageController.sendDiscordDirectMessage(input),
+		})
 
 		// system prompt - auto-detect language if not specified
 		const language = config.language ?? detectLanguage()

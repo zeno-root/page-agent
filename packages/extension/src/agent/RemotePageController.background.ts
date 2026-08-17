@@ -10,9 +10,12 @@ import {
 import { isTrustedIndofunAigcOrigin } from './pageBridgeAuth'
 
 const contentSecrets = new Map<number, string>()
+const CONFIRMED_PAGE_CONTROL_ACTIONS = new Set([
+	'click_element', 'input_text', 'press_key', 'select_option', 'upload_file', 'execute_javascript',
+])
 const approvedConfirmations = new Map<string, {
 	authorizationToken: string; tabId: number; expiresAt: number; timer: ReturnType<typeof setTimeout>
-	actionType?: string; targetSummary?: string; content?: string | null; bindingValue?: string | null
+	actionType?: string; targetSummary?: string; content?: string | null; bindingValue?: string | null; targetRef?: string | null
 }>()
 
 export function handleDiscordConfirmationAuthorizationMessage(
@@ -47,6 +50,7 @@ export function handleDiscordConfirmationAuthorizationMessage(
 			targetSummary: record.targetSummary,
 			content: record.content,
 			bindingValue: record.bindingValue,
+			targetRef: record.targetRef,
 		} : {}),
 	})
 	sendResponse({ success: true })
@@ -62,6 +66,7 @@ export function consumeDiscordDirectMessageAuthorization(input: {
 	authorizationToken: string
 	message: string
 	conversationNonce: string
+	targetRef: string
 }): boolean {
 	for (const [confirmationId, approved] of approvedConfirmations) {
 		if (!constantTimeEqual(approved.authorizationToken, input.authorizationToken)) continue
@@ -72,7 +77,9 @@ export function consumeDiscordDirectMessageAuthorization(input: {
 			typeof approved.content === 'string' &&
 			typeof approved.bindingValue === 'string' &&
 			constantTimeEqual(approved.content, input.message) &&
-			constantTimeEqual(approved.bindingValue, input.conversationNonce)
+			constantTimeEqual(approved.bindingValue, input.conversationNonce) &&
+			typeof approved.targetRef === 'string' &&
+			constantTimeEqual(approved.targetRef, input.targetRef)
 	}
 	return false
 }
@@ -82,10 +89,13 @@ function isConfirmationAuthorizationMessage(record: Record<string, unknown>): re
 } {
 	const legacyKeys = ['authorizationToken', 'confirmationId', 'tabId', 'type'].join('\n')
 	const directKeys = [
+		'actionType', 'authorizationToken', 'bindingValue', 'confirmationId', 'content', 'tabId', 'targetRef', 'targetSummary', 'type',
+	].join('\n')
+	const legacyDirectKeys = [
 		'actionType', 'authorizationToken', 'bindingValue', 'confirmationId', 'content', 'tabId', 'targetSummary', 'type',
 	].join('\n')
 	const keys = Object.keys(record).sort().join('\n')
-	if ((keys !== legacyKeys && keys !== directKeys) ||
+	if ((keys !== legacyKeys && keys !== directKeys && keys !== legacyDirectKeys) ||
 		record.type !== 'DISCORD_CONFIRMATION_APPROVED_V1' ||
 		typeof record.confirmationId !== 'string' || record.confirmationId.length === 0 ||
 		typeof record.authorizationToken !== 'string' || record.authorizationToken.length === 0 ||
@@ -94,12 +104,14 @@ function isConfirmationAuthorizationMessage(record: Record<string, unknown>): re
 }
 
 function hasDirectMessageBinding(record: Record<string, unknown>): record is Record<string, unknown> & {
-	actionType: string; targetSummary: string; content: string | null; bindingValue: string | null
+	actionType: string; targetSummary: string; content: string | null; bindingValue: string | null; targetRef?: string | null
 } {
 	return record.actionType === 'send_message' && typeof record.targetSummary === 'string' &&
 		record.targetSummary.length > 0 && record.targetSummary.length <= 512 &&
 		(record.content === null || (typeof record.content === 'string' && record.content.length > 0 && record.content.length <= 2_000)) &&
 		(typeof record.bindingValue === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(record.bindingValue))
+		&& (typeof record.targetRef === 'undefined' || record.targetRef === null ||
+			(typeof record.targetRef === 'string' && /^dm_[A-Za-z0-9_-]{1,124}$/.test(record.targetRef)))
 }
 
 function isTrustedApprovalSender(sender: chrome.runtime.MessageSender): boolean {
@@ -164,6 +176,12 @@ export function handlePageControlMessage(
 		const approved = approvedConfirmations.get(confirmationId)
 		approvedConfirmations.delete(confirmationId)
 		if (approved) clearTimeout(approved.timer)
+		// Direct messages have their own authorization handoff and DiscordTabs
+		// router. Never forward an arbitrary confirmed action to PageController.
+		if (!CONFIRMED_PAGE_CONTROL_ACTIONS.has(String(payload?.action))) {
+			sendResponse({ success: false, error: 'PAGE_AGENT_CONFIRMATION_REQUIRED' })
+			return true
+		}
 		const pageControlSecret = contentSecrets.get(targetTabId)
 		if (!approved || approved.expiresAt <= Date.now() || approved.tabId !== targetTabId ||
 			!constantTimeEqual(approved.authorizationToken, authorizationToken) || !pageControlSecret) {

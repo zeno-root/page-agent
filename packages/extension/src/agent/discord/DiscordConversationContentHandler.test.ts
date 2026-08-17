@@ -41,6 +41,37 @@ function read(
 }
 
 describe('Discord conversation content responder', () => {
+	it('invalidates the read nonce when its target, route binding, or composer is remounted', async () => {
+		const { handler, window } = fixture()
+		const targetRef = index(handler)
+		const snapshot = read(handler, targetRef) as any
+		window.document.querySelector('[role="textbox"]')!.remove()
+		await flushDomObserver()
+
+		expect(await handler({
+			type: 'DISCORD_DIRECT_MESSAGE_SEND_V1', targetRef, conversationNonce: snapshot.conversationNonce,
+			message: 'exact draft', authorizationToken: 'authorization_1',
+		})).toEqual({ status: 'failed', errorCode: 'DISCORD_SEND_CONVERSATION_STALE' })
+
+		window.document.body.insertAdjacentHTML('beforeend', '<div data-channel-id="999"><div role="textbox" contenteditable="true" data-channel-id="999"></div></div>')
+		const reread = read(handler, targetRef) as any
+		window.document.querySelector('[data-list-item-id^="private-channels___"]')!.remove()
+		await flushDomObserver()
+		expect(await handler({
+			type: 'DISCORD_DIRECT_MESSAGE_SEND_V1', targetRef, conversationNonce: reread.conversationNonce,
+			message: 'exact draft', authorizationToken: 'authorization_1',
+		})).toEqual({ status: 'failed', errorCode: 'DISCORD_SEND_CONVERSATION_STALE' })
+
+
+		const route = fixture()
+		const routeRef = index(route.handler)
+		const routeRead = read(route.handler, routeRef) as any
+		route.window.history.pushState({}, '', '/channels/@me/998')
+		expect(await route.handler({
+			type: 'DISCORD_DIRECT_MESSAGE_SEND_V1', targetRef: routeRef, conversationNonce: routeRead.conversationNonce,
+			message: 'exact draft', authorizationToken: 'authorization_1',
+		})).toEqual({ status: 'failed', errorCode: 'DISCORD_SEND_CONVERSATION_STALE' })
+	})
 	it('sends only to the current indexed friend using the latest conversation nonce', async () => {
 		const { handler, window } = fixture()
 		const targetRef = index(handler)
@@ -57,7 +88,7 @@ describe('Discord conversation content responder', () => {
 		expect(await handler({
 			type: 'DISCORD_DIRECT_MESSAGE_SEND_V1', targetRef, conversationNonce: 'conversation_other',
 			message: 'exact draft', authorizationToken: 'authorization_1',
-		})).toEqual({ errorCode: 'DISCORD_SEND_CONVERSATION_STALE' })
+		})).toEqual({ status: 'failed', errorCode: 'DISCORD_SEND_CONVERSATION_STALE' })
 		expect(composer.textContent).toBe('')
 
 		expect(await handler({
@@ -131,3 +162,8 @@ describe('Discord conversation content responder', () => {
 		expect(read(expired.handler, index(expired.handler), Date.now() - 1)).toEqual({ errorCode: 'DISCORD_CONVERSATION_TIMEOUT' })
 	})
 })
+
+async function flushDomObserver() {
+	await Promise.resolve()
+	await new Promise((resolve) => setTimeout(resolve, 0))
+}

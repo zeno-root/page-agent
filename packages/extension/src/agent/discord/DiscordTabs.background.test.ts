@@ -620,7 +620,8 @@ describe('Discord scan message contract', () => {
 		handleDiscordConfirmationAuthorizationMessage({
 			type: 'DISCORD_CONFIRMATION_APPROVED_V1', confirmationId: 'direct-send-1',
 			authorizationToken: 'authorization_1', tabId: 42, actionType: 'send_message',
-			targetSummary: 'Alpha direct-message composer', content: 'exact draft', bindingValue: 'conversation_1',
+			targetSummary: 'Alpha direct-message composer', targetRef: 'dm_opaque',
+			content: 'exact draft', bindingValue: 'conversation_1',
 		}, {
 			url: 'https://indofun.ai/page-agent', frameId: 0,
 			tab: { id: 17, url: 'https://indofun.ai/page-agent' },
