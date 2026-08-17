@@ -222,6 +222,7 @@ describe('Discord privacy integration', () => {
 			'DiscordTabs.background.ts',
 			'DiscordDomAdapter.ts',
 			'DiscordConversationReader.ts',
+			'DiscordConversationContentHandler.ts',
 			'DiscordConfirmationGate.ts',
 		]
 		const sources = files.map((file) => ({

@@ -184,6 +184,7 @@ async function getDiscordConversationSnapshot(
 			generation: request.generation,
 			limit: 20,
 			maxChars: 8000,
+			deadlineAt: Date.now() + TAB_SCAN_TIMEOUT_MS,
 		}),
 		TAB_SCAN_TIMEOUT_MS
 	)
@@ -482,6 +483,7 @@ type ConversationErrorCode =
 	| 'DISCORD_CONVERSATION_ACCOUNT_CHANGED'
 	| 'DISCORD_CONVERSATION_NOT_DM'
 	| 'DISCORD_CONVERSATION_UNSUPPORTED'
+	| 'DISCORD_CONVERSATION_TIMEOUT'
 
 function isConversationErrorResponse(
 	value: unknown
@@ -494,6 +496,7 @@ function isConversationErrorResponse(
 			'DISCORD_CONVERSATION_ACCOUNT_CHANGED',
 			'DISCORD_CONVERSATION_NOT_DM',
 			'DISCORD_CONVERSATION_UNSUPPORTED',
+			'DISCORD_CONVERSATION_TIMEOUT',
 		].includes(String(value.errorCode))
 	)
 }
@@ -539,8 +542,12 @@ function isConversationMessage(value: unknown): boolean {
 		(value.direction === 'incoming' || value.direction === 'outgoing') &&
 		isRequiredSessionText(value.senderDisplayName, 128) &&
 		isSessionText(value.visibleTime, 128) &&
-		isRequiredSessionText(value.text, 8000)
+		isSafeConversationText(value.text)
 	)
+}
+
+function isSafeConversationText(value: unknown): value is string {
+	return isRequiredSessionText(value, 8000) && !/(?:https?:\/\/|\bwww\.|mailto:)/i.test(value)
 }
 
 function isSessionText(value: unknown, maxLength = 128): value is string | null {

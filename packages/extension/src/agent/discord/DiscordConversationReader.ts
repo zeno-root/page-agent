@@ -12,6 +12,7 @@ const REQUIRED_MAX_CHARS = 8_000
 const MAX_DISPLAY_LABEL_LENGTH = 128
 const OMITTED_VISIBLE_ENTRY = '[Unsupported visible message omitted]'
 const MESSAGE_ROW_SELECTORS = ['[data-list-item-id^="chat-messages___"]', '[id^="chat-messages-"]']
+const MESSAGE_CONTAINER_SELECTORS = ['[data-list-id="chat-messages"][data-channel-id]']
 const MESSAGE_TEXT_SELECTORS = ['[class*="messageContent_"]', '[data-slate-editor="true"]']
 const MESSAGE_SENDER_SELECTORS = [
 	'[class*="headerText_"] [class*="username_"]',
@@ -25,6 +26,8 @@ export interface DiscordConversationReadInput {
 	limit: 20
 	maxChars: 8000
 	registry: DiscordTargetRegistry
+	deadlineAt?: number
+	now?: () => number
 }
 
 export function isDiscordConversationReadMessage(
@@ -36,14 +39,16 @@ export function isDiscordConversationReadMessage(
 	const request = value as Record<string, unknown>
 	return (
 		Object.keys(request).sort().join('\n') ===
-			['generation', 'limit', 'maxChars', 'targetRef', 'type'].join('\n') &&
+			['deadlineAt', 'generation', 'limit', 'maxChars', 'targetRef', 'type'].join('\n') &&
 		request.type === 'DISCORD_CONVERSATION_READ_V1' &&
 		Number.isSafeInteger(request.generation) &&
 		Number(request.generation) >= 0 &&
 		typeof request.targetRef === 'string' &&
 		/^dm_[A-Za-z0-9_-]{1,124}$/.test(request.targetRef) &&
 		request.limit === REQUIRED_LIMIT &&
-		request.maxChars === REQUIRED_MAX_CHARS
+		request.maxChars === REQUIRED_MAX_CHARS &&
+		Number.isSafeInteger(request.deadlineAt) &&
+		Number(request.deadlineAt) > 0
 	)
 }
 
@@ -51,6 +56,8 @@ export function readDiscordConversation(
 	document: Document,
 	input: DiscordConversationReadInput
 ): DiscordConversationSnapshot {
+	const assertBeforeDeadline = deadlineGuard(input)
+	assertBeforeDeadline()
 	if (input.limit !== REQUIRED_LIMIT || input.maxChars !== REQUIRED_MAX_CHARS) {
 		throw conversationError('DISCORD_CONVERSATION_UNSUPPORTED')
 	}
@@ -58,26 +65,27 @@ export function readDiscordConversation(
 		throw conversationError('DISCORD_CONVERSATION_TARGET_STALE')
 	}
 	const target = input.registry.resolve(input.targetRef)
-	if (!target || !isCurrentTarget(target))
+	if (!target || target.ownerDocument !== document || !isCurrentTarget(target))
 		throw conversationError('DISCORD_CONVERSATION_TARGET_STALE')
 	if (!isDirectMessageRoute(document)) throw conversationError('DISCORD_CHANNEL_READ_FORBIDDEN')
-	if (isGroupDirectMessage(target)) throw conversationError('DISCORD_CONVERSATION_NOT_DM')
+	if (!hasOneToOneFriendEvidence(target)) throw conversationError('DISCORD_CONVERSATION_NOT_DM')
 
 	const friend = friendSummary(target)
 	if (!friend) throw conversationError('DISCORD_CONVERSATION_NOT_DM')
 	const accountNames = visibleAccountNames(document)
-	const newestFirst = collectMessageRows(document).reverse()
+	const newestFirst = collectChronologicalMessageRows(document, target, assertBeforeDeadline).reverse()
 	const messages: DiscordConversationSnapshot['messages'] = []
 	let totalChars = 0
 	let truncatedBy: DiscordConversationSnapshot['truncatedBy'] = 'none'
 
 	for (const row of newestFirst) {
-		const message = readVisibleMessage(row, accountNames)
-		if (!message) continue
+		assertBeforeDeadline()
 		if (messages.length === input.limit) {
 			truncatedBy = 'count'
 			break
 		}
+		const message = readVisibleMessage(row, accountNames)
+		if (!message) continue
 		if (totalChars + message.text.length > input.maxChars) {
 			truncatedBy = 'chars'
 			break
@@ -85,6 +93,7 @@ export function readDiscordConversation(
 		messages.push(message)
 		totalChars += message.text.length
 	}
+	assertBeforeDeadline()
 
 	return {
 		generation: input.generation,
@@ -114,17 +123,10 @@ function isCurrentTarget(target: Element): boolean {
 	)
 }
 
-function isGroupDirectMessage(target: Element): boolean {
-	const declaredKind = [
-		target.getAttribute('data-dm-kind'),
-		target.getAttribute('data-channel-type'),
-		target.getAttribute('aria-label'),
-	]
-		.filter((value): value is string => value !== null)
-		.join(' ')
-		.toLowerCase()
-	if (/(?:^|\W)(?:group|group_dm|groupdm)(?:\W|$)/.test(declaredKind)) return true
-	return visibleAvatarCount(target) > 1
+function hasOneToOneFriendEvidence(target: Element): boolean {
+	if (target.getAttribute('data-dm-kind') !== 'friend') return false
+	const avatars = [...target.querySelectorAll('img[class*="avatar_"]')].filter(isVisibleDiscordElement)
+	return avatars.length === 1 && safeDiscordAvatarUrl(avatars[0] ?? null) !== null
 }
 
 function friendSummary(target: Element): DiscordConversationSnapshot['friend'] | null {
@@ -151,14 +153,57 @@ function visibleAccountNames(document: Document): Set<string> {
 	return names
 }
 
-function collectMessageRows(document: Document): Element[] {
+function collectChronologicalMessageRows(
+	document: Document,
+	target: Element,
+	assertBeforeDeadline: () => void
+): Element[] {
+	const channelId = target.getAttribute('data-list-item-id')?.replace(/^private-channels___/, '')
+	if (!channelId) throw conversationError('DISCORD_CONVERSATION_NOT_DM')
+	const containers = MESSAGE_CONTAINER_SELECTORS.flatMap((selector) =>
+		(assertBeforeDeadline(), [...document.querySelectorAll(selector)]).filter(
+			(container) =>
+				isVisibleDiscordElement(container) &&
+				!container.closest('[role="dialog"]') &&
+				container.getAttribute('data-channel-id') === channelId
+		)
+	)
+	if (containers.length !== 1) throw conversationError('DISCORD_CONVERSATION_UNSUPPORTED')
 	const rows = new Set<Element>()
 	for (const selector of MESSAGE_ROW_SELECTORS) {
-		for (const row of document.querySelectorAll(selector)) {
+		assertBeforeDeadline()
+		for (const row of containers[0]!.querySelectorAll(selector)) {
+			assertBeforeDeadline()
 			if (isVisibleDiscordElement(row)) rows.add(row)
 		}
 	}
-	return [...rows]
+	const orderedRows = [...rows]
+	let previous = -Infinity
+	for (const row of orderedRows) {
+		assertBeforeDeadline()
+		const timestamp = chronologicalTimestamp(row)
+		if (timestamp === null || timestamp < previous) {
+			throw conversationError('DISCORD_CONVERSATION_UNSUPPORTED')
+		}
+		previous = timestamp
+	}
+	return orderedRows
+}
+
+function deadlineGuard(input: DiscordConversationReadInput): () => void {
+	if (!Number.isSafeInteger(input.deadlineAt)) return () => {}
+	const now = input.now ?? (() => Date.now())
+	return () => {
+		if (now() >= input.deadlineAt!) throw conversationError('DISCORD_CONVERSATION_TIMEOUT')
+	}
+}
+
+function chronologicalTimestamp(row: Element): number | null {
+	const time = findVisibleDiscordElement(row, ['time[datetime]'])
+	const value = time?.getAttribute('datetime')
+	if (!value) return null
+	const parsed = new Date(value)
+	return Number.isFinite(parsed.getTime()) && parsed.toISOString() === value ? parsed.getTime() : null
 }
 
 function readVisibleMessage(
@@ -215,12 +260,18 @@ function visiblePlainText(root: Element): string | null {
 		if (!parent || !isVisibleDiscordElement(parent) || hasNonTextAncestor(parent, root)) continue
 		text.push(node.nodeValue ?? '')
 	}
-	const value = text
+	const value = redactRawUrls(text
 		.join('')
 		.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
 		.replace(/\s+/g, ' ')
-		.trim()
+		.trim())
 	return value || null
+}
+
+function redactRawUrls(value: string): string {
+	return value
+		.replace(/\[([^\]]*)\]\((?:(?:https?:\/\/)|www\.|mailto:)[^)]+\)/gi, '$1 [URL omitted]')
+		.replace(/(?:(?:https?:\/\/)|www\.)[^\s)\]}>,]+|mailto:[^\s)\]}>,]+/gi, '[URL omitted]')
 }
 
 function hasNonTextAncestor(element: Element, root: Element): boolean {
@@ -245,10 +296,6 @@ function hasUnsupportedVisibleEntry(row: Element): boolean {
 		if (isVisibleDiscordElement(candidate)) return true
 	}
 	return false
-}
-
-function visibleAvatarCount(root: Element): number {
-	return [...root.querySelectorAll('img[class*="avatar_"]')].filter(isVisibleDiscordElement).length
 }
 
 function createConversationNonce(): string {

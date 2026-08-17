@@ -5,16 +5,9 @@ import {
 	shouldStopContentPolling,
 } from '@/agent/contentRuntimeGuards'
 import { resolveActiveDiscordConfirmation } from '@/agent/discord/DiscordConfirmationGate'
-import {
-	isDiscordConversationReadMessage,
-	readDiscordConversation,
-} from '@/agent/discord/DiscordConversationReader'
-import { isTrustedDiscordLocation, observeDiscordDocument } from '@/agent/discord/DiscordDomAdapter'
-import {
-	createDiscordTargetRegistry,
-	isDiscordSessionsScanMessage,
-	observeDiscordSessionIndex,
-} from '@/agent/discord/DiscordSessionIndex'
+import { createDiscordConversationContentHandler } from '@/agent/discord/DiscordConversationContentHandler'
+import { observeDiscordDocument } from '@/agent/discord/DiscordDomAdapter'
+import { createDiscordTargetRegistry } from '@/agent/discord/DiscordSessionIndex'
 import {
 	authorizePageBridgeOrigin,
 	createDiscordBridgeContentMessageHandler,
@@ -107,82 +100,19 @@ function initializePlatformBridgeV2() {
 
 function initializeDiscordDomObserver() {
 	const targetRegistry = createDiscordTargetRegistry(() => crypto.randomUUID())
-	let indexedAccount: {
-		username: string | null
-		displayName: string | null
-		avatarUrl: string | null
-	} | null = null
+	const handleConversation = createDiscordConversationContentHandler({
+		document,
+		location: window.location,
+		registry: targetRegistry,
+	})
 	chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 		if (message?.type === 'DISCORD_DOM_OBSERVE') {
 			sendResponse(observeDiscordDocument(document, window.location))
 			return
 		}
-		if (!isTrustedDiscordLocation(window.location)) return
-		if (isDiscordSessionsScanMessage(message)) {
-			const snapshot = observeDiscordSessionIndex(document, {
-				generation: message.generation,
-				registry: targetRegistry,
-			})
-			indexedAccount = snapshot.accountSummary
-			sendResponse(snapshot)
-			return
-		}
-		if (!isDiscordConversationReadMessage(message)) return
-		try {
-			if (!sameDiscordAccount(indexedAccount, observeDiscordDocument(document, window.location))) {
-				sendResponse({ errorCode: 'DISCORD_CONVERSATION_ACCOUNT_CHANGED' })
-				return
-			}
-			sendResponse(readDiscordConversation(document, { ...message, registry: targetRegistry }))
-		} catch (error) {
-			const errorCode =
-				typeof (error as { code?: unknown })?.code === 'string'
-					? (error as { code: string }).code
-					: 'DISCORD_CONVERSATION_UNSUPPORTED'
-			const stableErrorCode =
-				errorCode === 'DISCORD_CHANNEL_READ_FORBIDDEN'
-					? 'DISCORD_CONVERSATION_NOT_DM'
-					: errorCode
-			sendResponse({
-				errorCode: isConversationErrorCode(stableErrorCode)
-					? stableErrorCode
-					: 'DISCORD_CONVERSATION_UNSUPPORTED',
-			})
-		}
+		const response = handleConversation(message)
+		if (response !== undefined) sendResponse(response)
 	})
-}
-
-function sameDiscordAccount(
-	indexedAccount: {
-		username: string | null
-		displayName: string | null
-		avatarUrl: string | null
-	} | null,
-	observation: ReturnType<typeof observeDiscordDocument>
-): boolean {
-	return Boolean(
-		indexedAccount &&
-		observation.pageType === 'dm' &&
-		observation.loginState === 'logged-in' &&
-		indexedAccount.username === observation.username &&
-		indexedAccount.displayName === observation.displayName &&
-		indexedAccount.avatarUrl === observation.avatarUrl
-	)
-}
-
-function isConversationErrorCode(
-	value: string
-): value is
-	| 'DISCORD_CONVERSATION_TARGET_STALE'
-	| 'DISCORD_CONVERSATION_ACCOUNT_CHANGED'
-	| 'DISCORD_CONVERSATION_NOT_DM'
-	| 'DISCORD_CONVERSATION_UNSUPPORTED' {
-	return [
-		'DISCORD_CONVERSATION_TARGET_STALE',
-		'DISCORD_CONVERSATION_ACCOUNT_CHANGED',
-		'DISCORD_CONVERSATION_NOT_DM',
-		'DISCORD_CONVERSATION_UNSUPPORTED',
-	].includes(value)
 }
 
 function initializePlatformAppearanceObserver() {

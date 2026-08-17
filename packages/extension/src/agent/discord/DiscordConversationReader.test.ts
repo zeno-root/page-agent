@@ -16,7 +16,7 @@ function conversationFixture() {
 		return `
 			<li data-list-item-id="chat-messages___${ordinal}" data-message-direction="${outgoing ? 'outgoing' : 'incoming'}">
 				<span class="username_v1">${outgoing ? 'Visible Account' : 'Alpha'}</span>
-				<time datetime="2026-08-17T0${String(ordinal % 9)}:00:00.000Z">${ordinal}:00</time>
+				<time datetime="2026-08-17T08:${String(ordinal).padStart(2, '0')}:00.000Z">${ordinal}:00</time>
 				<div class="messageContent_v1">message ${ordinal}${ordinal === 21 ? '<img src="https://cdn.discordapp.com/attachments/1/2/attachment-url-sentinel.png" alt="attachment-url-sentinel">' : ''}<span hidden>hidden message sentinel</span></div>
 			</li>`
 	}).join('')
@@ -28,12 +28,12 @@ function conversationFixture() {
 		</section>
 		<header class="titleWrapper_v1"><h1 class="title_v1">Alpha</h1></header>
 		<aside class="sidebar_v1">
-			<div data-list-item-id="private-channels___alpha" aria-current="page" class="channel_v1">
+			<div data-list-item-id="private-channels___999999999" data-dm-kind="friend" aria-current="page" class="channel_v1">
 				<img class="avatar_v1" src="https://cdn.discordapp.com/avatars/2/alpha.png">
 				<span class="name_v1">Alpha</span>
 			</div>
 		</aside>
-		<ol>${messages}</ol>`
+		<ol data-list-id="chat-messages" data-channel-id="999999999">${messages}</ol>`
 	return window
 }
 
@@ -42,6 +42,40 @@ function indexedConversation() {
 	const registry = createDiscordTargetRegistry(createRefFactory())
 	const sessions = observeDiscordSessionIndex(window.document as unknown as Document, {
 		generation: 4,
+		registry,
+	})
+	return { window, registry, targetRef: sessions.directMessages[0]!.targetRef }
+}
+
+function guardedConversationFixture() {
+	const window = new Window({ url: 'https://discord.com/channels/@me/999999999' })
+	window.document.body.innerHTML = `
+		<section class="panels_v1">
+			<span class="displayName_v1">Visible Account</span>
+			<span class="username_v1">visible.account</span>
+		</section>
+		<header class="titleWrapper_v1"><h1 class="title_v1">Alpha</h1></header>
+		<aside class="sidebar_v1">
+			<div data-list-item-id="private-channels___999999999" data-dm-kind="friend" aria-current="page" class="channel_v1">
+				<img class="avatar_v1" src="https://cdn.discordapp.com/avatars/2/alpha.png">
+				<span class="name_v1">Alpha</span>
+			</div>
+		</aside>
+		<ol data-list-id="chat-messages" data-channel-id="999999999">
+			<li data-list-item-id="chat-messages___1" data-message-direction="incoming">
+				<span class="username_v1">Alpha</span><time datetime="2026-08-17T08:01:00.000Z">08:01</time>
+				<div class="messageContent_v1">open https://private.example/x, www.private.example, mailto:private@example.test and [label](https://markdown.example/x)</div>
+			</li>
+		</ol>
+		<section role="dialog" data-list-id="chat-messages" data-channel-id="999999999">
+			<li data-list-item-id="chat-messages___overlay" data-message-direction="incoming">
+				<span class="username_v1">Overlay</span><time datetime="2026-08-17T08:02:00.000Z">08:02</time>
+				<div class="messageContent_v1">overlay conversation sentinel</div>
+			</li>
+		</section>`
+	const registry = createDiscordTargetRegistry(createRefFactory())
+	const sessions = observeDiscordSessionIndex(window.document as unknown as Document, {
+		generation: 6,
 		registry,
 	})
 	return { window, registry, targetRef: sessions.directMessages[0]!.targetRef }
@@ -135,7 +169,7 @@ describe('readDiscordConversation', () => {
 		).toThrowError('DISCORD_CHANNEL_READ_FORBIDDEN')
 
 		const groupRow = window.document.querySelector(
-			'[data-list-item-id="private-channels___alpha"]'
+			'[data-list-item-id="private-channels___999999999"]'
 		)!
 		groupRow.setAttribute('data-dm-kind', 'group')
 		expect(() =>
@@ -147,5 +181,97 @@ describe('readDiscordConversation', () => {
 				registry,
 			})
 		).toThrowError('DISCORD_CONVERSATION_NOT_DM')
+	})
+
+	it('fails closed for raw textual URLs and ignores a second visible message container', () => {
+		const { window, registry, targetRef } = guardedConversationFixture()
+
+		const read = readDiscordConversation(window.document as unknown as Document, {
+			generation: 6, targetRef, limit: 20, maxChars: 8000, registry,
+		})
+
+		expect(read.messages).toHaveLength(1)
+		expect(read.messages.map((message) => message.text).join('\n')).not.toMatch(/https?:\/\/|\bwww\.|mailto:/i)
+		expect(JSON.stringify(read)).not.toContain('overlay conversation sentinel')
+	})
+
+	it('rejects insufficient friend evidence, lazy/multiple avatars, and same-generation stale DOM targets', () => {
+		const { window, registry, targetRef } = guardedConversationFixture()
+		const target = window.document.querySelector('[data-list-item-id^="private-channels___"]')!
+		target.removeAttribute('data-dm-kind')
+		expect(() => readDiscordConversation(window.document as unknown as Document, {
+			generation: 6, targetRef, limit: 20, maxChars: 8000, registry,
+		})).toThrowError('DISCORD_CONVERSATION_NOT_DM')
+
+		target.setAttribute('data-dm-kind', 'friend')
+		target.querySelector('img')!.removeAttribute('src')
+		target.querySelector('img')!.setAttribute('data-src', 'https://cdn.discordapp.com/avatars/2/lazy.png')
+		expect(() => readDiscordConversation(window.document as unknown as Document, {
+			generation: 6, targetRef, limit: 20, maxChars: 8000, registry,
+		})).toThrowError('DISCORD_CONVERSATION_NOT_DM')
+
+		const multiple = guardedConversationFixture()
+		multiple.window.document.querySelector('[data-list-item-id^="private-channels___"]')!.insertAdjacentHTML(
+			'beforeend',
+			'<img class="avatar_v1" src="https://cdn.discordapp.com/avatars/3/other.png">'
+		)
+		expect(() => readDiscordConversation(multiple.window.document as unknown as Document, {
+			generation: 6, targetRef: multiple.targetRef, limit: 20, maxChars: 8000, registry: multiple.registry,
+		})).toThrowError('DISCORD_CONVERSATION_NOT_DM')
+
+		target.remove()
+		expect(() => readDiscordConversation(window.document as unknown as Document, {
+			generation: 6, targetRef, limit: 20, maxChars: 8000, registry,
+		})).toThrowError('DISCORD_CONVERSATION_TARGET_STALE')
+	})
+
+	it('does not inspect row 21 and rejects message lists whose visible chronology cannot be proven', () => {
+		const { window, registry, targetRef } = guardedConversationFixture()
+		const container = window.document.querySelector('[data-list-id="chat-messages"]')!
+		container.innerHTML = Array.from({ length: 21 }, (_value, index) => `
+			<li data-list-item-id="chat-messages___${index + 1}" data-message-direction="incoming">
+				<span class="username_v1">Alpha</span><time datetime="2026-08-17T08:${String(index).padStart(2, '0')}:00.000Z">08:${index}</time>
+				<div class="messageContent_v1">message ${index + 1}</div>
+			</li>`).join('')
+		const row21 = container.firstElementChild!
+		const querySelectorAll = row21.querySelectorAll.bind(row21)
+		Object.defineProperty(row21, 'querySelectorAll', {
+			value: (selector: string) => {
+				if (selector === 'time[datetime]') return querySelectorAll(selector)
+				throw new Error('row 21 body must not be read')
+			},
+		})
+
+		const read = readDiscordConversation(window.document as unknown as Document, {
+			generation: 6, targetRef, limit: 20, maxChars: 8000, registry,
+		})
+		expect(read.messages).toHaveLength(20)
+		expect(read.truncatedBy).toBe('count')
+
+		const firstTime = container.querySelector('time')!
+		firstTime.setAttribute('datetime', 'not-a-timestamp')
+		expect(() => readDiscordConversation(window.document as unknown as Document, {
+			generation: 6, targetRef, limit: 20, maxChars: 8000, registry,
+		})).toThrowError('DISCORD_CONVERSATION_UNSUPPORTED')
+		firstTime.setAttribute('datetime', '2026-08-17T08:20:00.000Z')
+		expect(() => readDiscordConversation(window.document as unknown as Document, {
+			generation: 6, targetRef, limit: 20, maxChars: 8000, registry,
+		})).toThrowError('DISCORD_CONVERSATION_UNSUPPORTED')
+	})
+
+	it('terminates before a synchronous late row can be read', () => {
+		const { window, registry, targetRef } = guardedConversationFixture()
+		const container = window.document.querySelector('[data-list-id="chat-messages"]')!
+		container.insertAdjacentHTML('beforeend', `
+			<li data-list-item-id="chat-messages___2" data-message-direction="incoming">
+				<span class="username_v1">Alpha</span><time datetime="2026-08-17T08:02:00.000Z">08:02</time>
+				<div class="messageContent_v1">late body sentinel</div>
+			</li>`)
+		let now = 100
+
+		expect(() => readDiscordConversation(window.document as unknown as Document, {
+			generation: 6, targetRef, limit: 20, maxChars: 8000, registry,
+			deadlineAt: 101, now: () => now++,
+		} as any)).toThrowError('DISCORD_CONVERSATION_TIMEOUT')
 	})
 })

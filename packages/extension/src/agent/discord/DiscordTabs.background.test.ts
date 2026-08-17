@@ -468,6 +468,7 @@ describe('Discord scan message contract', () => {
 			generation: 4,
 			limit: 20,
 			maxChars: 8000,
+			deadlineAt: expect.any(Number),
 		})
 
 		const invalidResponse = vi.fn()
@@ -484,9 +485,10 @@ describe('Discord scan message contract', () => {
 
 	it('returns the stable conversation timeout without exposing a rejected tab response', async () => {
 		vi.useFakeTimers()
+		const lateResponse: { resolve: ((value: unknown) => void) | null } = { resolve: null }
 		const api = browserApi({
 			tabs: [{ id: 42, windowId: 7, url: 'https://discord.com/channels/@me/99' }],
-			sendMessage: vi.fn(() => new Promise(() => {})),
+			sendMessage: vi.fn(() => new Promise((resolve) => { lateResponse.resolve = resolve })),
 		})
 		const response = vi.fn()
 
@@ -510,6 +512,38 @@ describe('Discord scan message contract', () => {
 			success: false,
 			error: 'DISCORD_CONVERSATION_TIMEOUT',
 		})
+		if (!lateResponse.resolve) throw new Error('late response resolver was not installed')
+		lateResponse.resolve({ errorCode: 'DISCORD_CONVERSATION_NOT_DM' })
+		await Promise.resolve()
+		expect(response).toHaveBeenCalledTimes(1)
+	})
+
+	it('rejects an otherwise exact conversation snapshot containing a raw textual URL', async () => {
+		const api = browserApi({
+			tabs: [{ id: 42, windowId: 7, url: 'https://discord.com/channels/@me/99' }],
+			sendMessage: vi.fn(async () => ({
+				generation: 4,
+				targetRef: 'dm_opaque',
+				conversationNonce: 'conversation_1',
+				friend: { displayName: 'Alpha', avatarUrl: null },
+				messages: [{
+					direction: 'incoming', senderDisplayName: 'Alpha', visibleTime: null,
+					text: 'https://private.example/x',
+				}],
+				totalChars: 25,
+				truncatedBy: 'none',
+				observedAt: '2026-08-17T08:09:10.000Z',
+			})),
+		})
+		const response = vi.fn()
+		handleDiscordTabsScanMessage({
+			type: 'DISCORD_CONVERSATION_READ_V1', tabId: 42, targetRef: 'dm_opaque',
+			generation: 4, limit: 20, maxChars: 8000,
+		}, { tab: { url: 'https://indofun.ai/page-agent' } }, response, api)
+
+		await vi.waitFor(() => expect(response).toHaveBeenCalledWith({
+			success: false, error: 'DISCORD_CONVERSATION_UNSUPPORTED',
+		}))
 	})
 	it('responds asynchronously only to a V1 request from a trusted AIGC tab', async () => {
 		const api = browserApi({

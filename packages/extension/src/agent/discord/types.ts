@@ -49,9 +49,10 @@ export interface DiscordBrowserApi {
 				| {
 						type: 'DISCORD_CONVERSATION_READ_V1'
 						targetRef: string
-						generation: number
-						limit: 20
-						maxChars: 8000
+					generation: number
+					limit: 20
+					maxChars: 8000
+					deadlineAt: number
 				  }
 		): Promise<unknown>
 	}

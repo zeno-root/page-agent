@@ -1,0 +1,70 @@
+import { Window } from 'happy-dom'
+import { describe, expect, it } from 'vitest'
+
+import { createDiscordTargetRegistry } from './DiscordSessionIndex'
+import { createDiscordConversationContentHandler } from './DiscordConversationContentHandler'
+
+function fixture() {
+	const window = new Window({ url: 'https://discord.com/channels/@me/999' })
+	window.document.body.innerHTML = `
+		<section class="panels_v1"><span class="displayName_v1">Visible Account</span><span class="username_v1">visible.account</span></section>
+		<header class="titleWrapper_v1"><h1 class="title_v1">Alpha</h1></header>
+		<div data-list-item-id="private-channels___999" data-dm-kind="friend" aria-current="page"><img class="avatar_v1" src="https://cdn.discordapp.com/avatars/2/alpha.png"><span class="name_v1">Alpha</span></div>
+		<ol data-list-id="chat-messages" data-channel-id="999"><li data-list-item-id="chat-messages___1" data-message-direction="incoming"><span class="username_v1">Alpha</span><time datetime="2026-08-17T08:01:00.000Z">08:01</time><div class="messageContent_v1">https://private.example/x</div></li></ol>`
+	let next = 0
+	return {
+		window,
+		handler: createDiscordConversationContentHandler({
+			document: window.document as unknown as Document,
+			location: window.location as unknown as Location,
+			registry: createDiscordTargetRegistry(() => `opaque_${++next}`),
+		}),
+	}
+}
+
+function index(handler: ReturnType<typeof createDiscordConversationContentHandler>) {
+	const snapshot = handler({ type: 'DISCORD_SESSIONS_SCAN_V1', generation: 3 }) as any
+	return snapshot.directMessages[0].targetRef as string
+}
+
+function read(handler: ReturnType<typeof createDiscordConversationContentHandler>, targetRef: string, deadlineAt = Date.now() + 1_000) {
+	return handler({
+		type: 'DISCORD_CONVERSATION_READ_V1', generation: 3, targetRef, limit: 20, maxChars: 8000, deadlineAt,
+	})
+}
+
+describe('Discord conversation content responder', () => {
+	it('links a real indexed DOM target to redacted text only', () => {
+		const { handler } = fixture()
+		const result = read(handler, index(handler)) as any
+		expect(result.messages).toEqual([expect.objectContaining({ text: '[URL omitted]' })])
+	})
+
+	it('fails closed for unindexed, changed-account, changed-page, detached, implicit-group, and expired reads', () => {
+		const unindexed = fixture()
+		expect(read(unindexed.handler, 'dm_opaque_1')).toEqual({ errorCode: 'DISCORD_CONVERSATION_ACCOUNT_CHANGED' })
+
+		const account = fixture()
+		const accountRef = index(account.handler)
+		account.window.document.querySelector('.displayName_v1')!.textContent = 'Other Account'
+		expect(read(account.handler, accountRef)).toEqual({ errorCode: 'DISCORD_CONVERSATION_ACCOUNT_CHANGED' })
+
+		const page = fixture()
+		const pageRef = index(page.handler)
+		;(page.window as any).happyDOM.setURL('https://discord.com/channels/1/2')
+		expect(read(page.handler, pageRef)).toEqual({ errorCode: 'DISCORD_CONVERSATION_ACCOUNT_CHANGED' })
+
+		const detached = fixture()
+		const detachedRef = index(detached.handler)
+		detached.window.document.querySelector('[data-list-item-id^="private-channels___"]')!.remove()
+		expect(read(detached.handler, detachedRef)).toEqual({ errorCode: 'DISCORD_CONVERSATION_TARGET_STALE' })
+
+		const group = fixture()
+		const groupRef = index(group.handler)
+		group.window.document.querySelector('[data-list-item-id^="private-channels___"]')!.removeAttribute('data-dm-kind')
+		expect(read(group.handler, groupRef)).toEqual({ errorCode: 'DISCORD_CONVERSATION_NOT_DM' })
+
+		const expired = fixture()
+		expect(read(expired.handler, index(expired.handler), Date.now() - 1)).toEqual({ errorCode: 'DISCORD_CONVERSATION_TIMEOUT' })
+	})
+})
