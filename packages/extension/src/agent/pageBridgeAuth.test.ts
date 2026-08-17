@@ -236,6 +236,30 @@ describe('content script page bridge authorization', () => {
 		).toBe(false)
 	})
 
+	it('allows only the exact HTTPS dev platform origin without manual token pairing', () => {
+		expect(
+			shouldExposePageBridge({
+				href: 'https://dev.indofun.ai/page-agent?source=extension#discord',
+				extensionToken: null,
+				pageToken: null,
+			})
+		).toBe(true)
+
+		for (const href of [
+			'http://dev.indofun.ai/page-agent',
+			'https://dev.indofun.ai:8443/page-agent',
+			'https://dev.indofun.ai.example.com/page-agent',
+		]) {
+			expect(
+				shouldExposePageBridge({
+					href,
+					extensionToken: null,
+					pageToken: null,
+				})
+			).toBe(false)
+		}
+	})
+
 	it('keeps token pairing for non-trusted pages', () => {
 		expect(
 			shouldExposePageBridge({

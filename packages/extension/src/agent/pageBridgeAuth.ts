@@ -9,6 +9,7 @@ const SECURE_AIGC_HOSTS = new Set([
 	'indofun.ai:3333',
 	'www.indofun.ai',
 	'api.indofun.ai',
+	'dev.indofun.ai',
 ])
 
 const DISCORD_SCAN_RESULT_KEYS = [
