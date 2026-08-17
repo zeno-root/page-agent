@@ -8,6 +8,7 @@ import { observeDiscordDocument } from '@/agent/discord/DiscordDomAdapter'
 import {
 	authorizePageBridgeOrigin,
 	createDiscordBridgeContentMessageHandler,
+	isDiscordBridgeAction,
 	isTrustedIndofunAigcOrigin,
 } from '@/agent/pageBridgeAuth'
 import { resolveActiveDiscordConfirmation } from '@/agent/discord/DiscordConfirmationGate'
@@ -284,6 +285,7 @@ async function exposeAgentToPage() {
 			}
 
 			default:
+				if (isDiscordBridgeAction(action)) break
 				console.warn(`${DEBUG_PREFIX} Unknown action from page:`, action)
 				break
 		}

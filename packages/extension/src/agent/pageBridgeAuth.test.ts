@@ -7,12 +7,36 @@ import { describe, expect, it } from 'vitest'
 import {
 	authorizePageBridgeOrigin,
 	createDiscordBridgeContentMessageHandler,
+	isDiscordBridgeAction,
 	shouldExposePageBridge,
 } from './pageBridgeAuth'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 describe('content script page bridge authorization', () => {
+	it('lets the dedicated Discord bridge own only its exact action allowlist', () => {
+		for (const action of [
+			'DISCORD_SCAN_V1',
+			'DISCORD_SNAPSHOT_V1',
+			'DISCORD_TARGET_V1',
+			'DISCORD_TARGET_CLEAR_V1',
+			'DISCORD_CONFIRM_V1',
+			'DISCORD_REJECT_V1',
+		]) {
+			expect(isDiscordBridgeAction(action)).toBe(true)
+		}
+		expect(isDiscordBridgeAction('DISCORD_SCAN_V2')).toBe(false)
+		expect(isDiscordBridgeAction('execute')).toBe(false)
+	})
+
+	it('keeps Discord actions out of the legacy page-action warning branch', () => {
+		const contentSource = fs.readFileSync(
+			path.resolve(__dirname, '../entrypoints/content.ts'),
+			'utf8'
+		)
+		expect(contentSource).toContain('if (isDiscordBridgeAction(action)) break')
+	})
+
 	it('never forwards Discord bridge messages for an untrusted page origin', async () => {
 		const windowRef = {}
 		const runtimeMessages: unknown[] = []

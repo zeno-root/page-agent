@@ -442,7 +442,7 @@ function requestEnvelope(value: unknown): {
 	return { id: Number(value.id), action: value.action, payload: value.payload }
 }
 
-function isDiscordBridgeAction(value: unknown): value is DiscordBridgeAction {
+export function isDiscordBridgeAction(value: unknown): value is DiscordBridgeAction {
 	return [
 		'DISCORD_SCAN_V1',
 		'DISCORD_SNAPSHOT_V1',
