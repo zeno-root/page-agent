@@ -27,6 +27,7 @@ describe('isolated content platform bridge v2', () => {
 		const runtimeMessages: unknown[] = []
 		const sendRuntimeMessage = vi.fn(async (message: any) => {
 			runtimeMessages.push(message)
+			if (message.type === 'PAGE_AGENT_BRIDGE_SESSION_VALIDATE_V2') return { ok: true }
 			if (message.type === 'PAGE_AGENT_TASK_LEASE_ACQUIRE_V2') return { acquired: true, duplicate: false }
 			return { ok: true }
 		})
@@ -52,9 +53,11 @@ describe('isolated content platform bridge v2', () => {
 
 	it('returns reconciled running for a duplicate and fails closed on a busy lease', async () => {
 		const windowRef = new FakeWindow()
-		const sendRuntimeMessage = vi.fn()
-			.mockResolvedValueOnce({ acquired: true, duplicate: true })
-			.mockResolvedValueOnce({ acquired: false, duplicate: false })
+		const sendRuntimeMessage = vi.fn(async (message: any) => {
+			if (message.type === 'PAGE_AGENT_BRIDGE_SESSION_VALIDATE_V2') return { ok: true }
+			if (message.requestId === 'request-1') return { acquired: true, duplicate: true }
+			return { acquired: false, duplicate: false }
+		})
 		const handler = createPlatformBridgeContentHandler({
 			windowRef: windowRef as unknown as Window,
 			origin: 'https://dev.indofun.ai', sendRuntimeMessage,
@@ -70,5 +73,25 @@ describe('isolated content platform bridge v2', () => {
 			action: 'result', payload: { state: 'running', duplicate: true, reconciled: true },
 		})
 		expect(windowRef.posted[1]).toMatchObject({ action: 'error', errorCode: 'PAGE_AGENT_BUSY' })
+	})
+
+	it('rejects an unsigned session before lease or task execution', async () => {
+		const windowRef = new FakeWindow()
+		const sendRuntimeMessage = vi.fn(async () => ({
+			ok: false, errorCode: 'PAGE_AGENT_BRIDGE_SESSION_STALE',
+		}))
+		const executeTask = vi.fn()
+		const handler = createPlatformBridgeContentHandler({
+			windowRef: windowRef as unknown as Window,
+			origin: 'https://dev.indofun.ai', sendRuntimeMessage, executeTask,
+			stopTask: vi.fn(), saveAppearance: vi.fn(async () => undefined),
+		})
+		const event = request('ping', 'bridge-ping-1')
+		event.source = windowRef
+		await handler(event as unknown as MessageEvent)
+		expect(windowRef.posted[0]).toMatchObject({
+			action: 'error', errorCode: 'PAGE_AGENT_BRIDGE_SESSION_STALE',
+		})
+		expect(executeTask).not.toHaveBeenCalled()
 	})
 })

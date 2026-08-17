@@ -64,5 +64,37 @@ export function createPlatformBridgeBackground(deps: {
 			sessions.set(cacheKey, response)
 			return response
 		},
+
+		handleInternalMessage(
+			message: unknown,
+			sender: chrome.runtime.MessageSender,
+			sendResponse: (response: unknown) => void,
+			extensionId: string
+		): boolean {
+			if (!isRecord(message) || message.type !== 'PAGE_AGENT_BRIDGE_SESSION_VALIDATE_V2') return false
+			const tabId = sender.tab?.id
+			const validSender = sender.id === extensionId && sender.frameId === 0 &&
+				Number.isSafeInteger(tabId) && Number(tabId) > 0
+			const validMessage = sameKeys(Object.keys(message), [
+				'bridgeSessionId', 'clientInstanceId', 'type',
+			]) && typeof message.bridgeSessionId === 'string' &&
+				typeof message.clientInstanceId === 'string'
+			const session = validSender && validMessage
+				? sessions.get(`${Number(tabId)}\n${message.clientInstanceId}`)
+				: null
+			const ok = session?.bridgeSessionId === message.bridgeSessionId
+			sendResponse(ok
+				? { ok: true }
+				: { ok: false, errorCode: 'PAGE_AGENT_BRIDGE_SESSION_STALE' })
+			return true
+		},
 	})
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function sameKeys(actual: string[], expected: string[]): boolean {
+	return [...actual].sort().join('\n') === [...expected].sort().join('\n')
 }

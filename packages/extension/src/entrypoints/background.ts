@@ -40,6 +40,9 @@ export default defineBackground(() => {
 	// message proxy
 
 	chrome.runtime.onMessage.addListener((message, sender, sendResponse): true | undefined => {
+		if (platformBridge.handleInternalMessage(
+			message, sender, sendResponse, chrome.runtime.id
+		)) return true
 		if (handleTaskLeaseMessage(message, sender, sendResponse)) return true
 		const confirmationAuthorization = handleDiscordConfirmationAuthorizationMessage(
 			message, sender, sendResponse

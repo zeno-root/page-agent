@@ -50,6 +50,15 @@ export function createPlatformBridgeContentHandler(deps: {
 		const request = parseRequest(event.data)
 		if (!request) return
 		try {
+			const sessionValidation = await deps.sendRuntimeMessage({
+				type: 'PAGE_AGENT_BRIDGE_SESSION_VALIDATE_V2',
+				bridgeSessionId: request.bridgeSessionId,
+				clientInstanceId: request.clientInstanceId,
+			})
+			if (sessionValidation?.ok !== true) {
+				post(request, 'error', { errorCode: 'PAGE_AGENT_BRIDGE_SESSION_STALE' })
+				return
+			}
 			if (request.action === 'ping') {
 				await deps.sendRuntimeMessage({ type: 'PAGE_AGENT_BRIDGE_PING_V2' })
 				post(request, 'result', { payload: { bridgeSessionId: request.bridgeSessionId } })

@@ -75,4 +75,29 @@ describe('platform bridge background handshake', () => {
 			errorCode: 'PAGE_AGENT_BRIDGE_INJECTION_BLOCKED',
 		})
 	})
+
+	it('validates an internal content request against the session signed for the same tab and client', async () => {
+		const bridge = createPlatformBridgeBackground({
+			runtimeVersion: '1.8.5',
+			scripting: { executeScript: vi.fn(async () => []) } as unknown as Pick<typeof chrome.scripting, 'executeScript'>,
+			randomUUID: () => 'session-01',
+		})
+		await bridge.handleExternalMessage(hello, sender())
+		const sendResponse = vi.fn()
+		const internalSender = { ...sender(), id: 'extension-id' }
+		expect(bridge.handleInternalMessage({
+			type: 'PAGE_AGENT_BRIDGE_SESSION_VALIDATE_V2',
+			bridgeSessionId: 'session-01', clientInstanceId: 'client-01',
+		}, internalSender, sendResponse, 'extension-id')).toBe(true)
+		await vi.waitFor(() => expect(sendResponse).toHaveBeenCalledWith({ ok: true }))
+
+		const staleResponse = vi.fn()
+		expect(bridge.handleInternalMessage({
+			type: 'PAGE_AGENT_BRIDGE_SESSION_VALIDATE_V2',
+			bridgeSessionId: 'forged', clientInstanceId: 'client-01',
+		}, internalSender, staleResponse, 'extension-id')).toBe(true)
+		await vi.waitFor(() => expect(staleResponse).toHaveBeenCalledWith({
+			ok: false, errorCode: 'PAGE_AGENT_BRIDGE_SESSION_STALE',
+		}))
+	})
 })
