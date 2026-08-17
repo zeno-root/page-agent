@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
 	createDiscordTargetRegistry,
+	isDiscordSessionsScanMessage,
 	observeDiscordSessionIndex,
 } from './DiscordSessionIndex'
 
@@ -65,7 +66,6 @@ describe('observeDiscordSessionIndex', () => {
 
 		const snapshot = observeDiscordSessionIndex(window.document as unknown as Document, {
 			generation: 4,
-			createRef,
 			registry,
 		})
 
@@ -125,7 +125,6 @@ describe('observeDiscordSessionIndex', () => {
 
 		const snapshot = observeDiscordSessionIndex(window.document as unknown as Document, {
 			generation: 7,
-			createRef,
 			registry: createDiscordTargetRegistry(createRef),
 		})
 
@@ -139,17 +138,26 @@ describe('observeDiscordSessionIndex', () => {
 		const createRef = createRefFactory()
 		const registry = createDiscordTargetRegistry(createRef)
 		const document = window.document as unknown as Document
-		const first = observeDiscordSessionIndex(document, { generation: 1, createRef, registry })
+		const first = observeDiscordSessionIndex(document, { generation: 1, registry })
 		const firstRef = first.directMessages[0]?.targetRef
 		expect(firstRef).toBe('dm_opaque_1')
 		expect(registry.resolve(firstRef!)).not.toBeNull()
 
 		const detached = document.querySelector('[data-list-item-id="private-channels___alpha"]')!
 		detached.remove()
-		const second = observeDiscordSessionIndex(document, { generation: 2, createRef, registry })
+		expect(registry.resolve(firstRef!)).toBeNull()
+		const second = observeDiscordSessionIndex(document, { generation: 2, registry })
 
 		expect(registry.generation).toBe(2)
 		expect(registry.resolve(firstRef!)).toBeNull()
 		expect(second.directMessages).toEqual([])
+	})
+})
+
+describe('Discord session scan message contract', () => {
+	it('rejects an otherwise valid session scan request with an extra runtime key', () => {
+		expect(isDiscordSessionsScanMessage({
+			type: 'DISCORD_SESSIONS_SCAN_V1', generation: 4, extra: 'not allowed',
+		})).toBe(false)
 	})
 })

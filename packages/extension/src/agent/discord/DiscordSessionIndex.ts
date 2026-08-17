@@ -40,7 +40,7 @@ export function createDiscordTargetRegistry(createRef: () => string): DiscordTar
 
 export function observeDiscordSessionIndex(
 	document: Document,
-	options: { generation: number; createRef: () => string; registry: DiscordTargetRegistry }
+	options: { generation: number; registry: DiscordTargetRegistry }
 ): DiscordSessionSnapshot {
 	if (options.registry.generation !== options.generation) options.registry.clear(options.generation)
 
@@ -67,6 +67,19 @@ export function observeDiscordSessionIndex(
 		observedAt,
 		adapterVersion: DISCORD_ADAPTER_VERSION,
 	}
+}
+
+export function isDiscordSessionsScanMessage(
+	value: unknown
+): value is { type: 'DISCORD_SESSIONS_SCAN_V1'; generation: number } {
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+	const request = value as Record<string, unknown>
+	return (
+		Object.keys(request).sort().join('\n') === ['generation', 'type'].join('\n') &&
+		request.type === 'DISCORD_SESSIONS_SCAN_V1' &&
+		Number.isSafeInteger(request.generation) &&
+		Number(request.generation) >= 0
+	)
 }
 
 function collectDirectMessages(document: Document, registry: DiscordTargetRegistry): DiscordDirectMessageSummary[] {

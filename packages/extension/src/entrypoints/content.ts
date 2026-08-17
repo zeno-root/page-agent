@@ -7,6 +7,7 @@ import {
 import { isTrustedDiscordLocation, observeDiscordDocument } from '@/agent/discord/DiscordDomAdapter'
 import {
 	createDiscordTargetRegistry,
+	isDiscordSessionsScanMessage,
 	observeDiscordSessionIndex,
 } from '@/agent/discord/DiscordSessionIndex'
 import {
@@ -108,14 +109,11 @@ function initializeDiscordDomObserver() {
 			return
 		}
 		if (
-			message?.type !== 'DISCORD_SESSIONS_SCAN_V1' ||
-			!Number.isSafeInteger(message.generation) ||
-			message.generation < 0 ||
+			!isDiscordSessionsScanMessage(message) ||
 			!isTrustedDiscordLocation(window.location)
 		) return
 		sendResponse(observeDiscordSessionIndex(document, {
 			generation: message.generation,
-			createRef: () => crypto.randomUUID(),
 			registry: targetRegistry,
 		}))
 	})
