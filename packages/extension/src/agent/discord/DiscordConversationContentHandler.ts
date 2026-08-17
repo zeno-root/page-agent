@@ -6,7 +6,11 @@ import {
 import { isDiscordSessionsScanMessage, observeDiscordSessionIndex } from './DiscordSessionIndex'
 import type { DiscordTargetRegistry } from './types'
 
-type AccountSummary = { username: string | null; displayName: string | null; avatarUrl: string | null }
+type PrivateAccountFingerprint = readonly [
+	username: string | null,
+	displayName: string | null,
+	avatarUrl: string | null,
+]
 
 export function createDiscordConversationContentHandler({
 	document,
@@ -17,17 +21,18 @@ export function createDiscordConversationContentHandler({
 	location: Location
 	registry: DiscordTargetRegistry
 }) {
-	let indexedAccount: AccountSummary | null = null
+	let indexedAccountFingerprint: PrivateAccountFingerprint | null = null
 	return (message: unknown): unknown | undefined => {
 		if (!isTrustedDiscordLocation(location)) return
 		if (isDiscordSessionsScanMessage(message)) {
+			indexedAccountFingerprint = null
 			const snapshot = observeDiscordSessionIndex(document, { generation: message.generation, registry })
-			indexedAccount = snapshot.accountSummary
+			indexedAccountFingerprint = accountFingerprint(observeDiscordDocument(document, location))
 			return snapshot
 		}
 		if (!isDiscordConversationReadMessage(message)) return
 		try {
-			if (!sameDiscordAccount(indexedAccount, observeDiscordDocument(document, location))) {
+			if (!sameDiscordAccount(indexedAccountFingerprint, observeDiscordDocument(document, location))) {
 				return { errorCode: 'DISCORD_CONVERSATION_ACCOUNT_CHANGED' }
 			}
 			return readDiscordConversation(document, { ...message, registry })
@@ -41,17 +46,23 @@ export function createDiscordConversationContentHandler({
 }
 
 function sameDiscordAccount(
-	indexedAccount: AccountSummary | null,
+	indexedAccountFingerprint: PrivateAccountFingerprint | null,
 	observation: ReturnType<typeof observeDiscordDocument>
 ): boolean {
 	return Boolean(
-		indexedAccount &&
+		indexedAccountFingerprint &&
 		observation.pageType === 'dm' &&
 		observation.loginState === 'logged-in' &&
-		indexedAccount.username === observation.username &&
-		indexedAccount.displayName === observation.displayName &&
-		indexedAccount.avatarUrl === observation.avatarUrl
+		indexedAccountFingerprint[0] === observation.username &&
+		indexedAccountFingerprint[1] === observation.displayName &&
+		indexedAccountFingerprint[2] === observation.avatarUrl
 	)
+}
+
+function accountFingerprint(
+	observation: ReturnType<typeof observeDiscordDocument>
+): PrivateAccountFingerprint {
+	return [observation.username, observation.displayName, observation.avatarUrl]
 }
 
 function normalizeConversationError(errorCode: string):

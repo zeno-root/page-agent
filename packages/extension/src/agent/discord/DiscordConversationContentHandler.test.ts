@@ -8,10 +8,10 @@ import { containsUrlLikeText } from './DiscordUrlPolicy'
 function fixture() {
 	const window = new Window({ url: 'https://discord.com/channels/@me/999' })
 	window.document.body.innerHTML = `
-		<section class="panels_v1"><span class="displayName_v1">Visible Account</span><span class="username_v1">visible_account</span></section>
+		<section class="panels_v1"><span class="displayName_v1">Visible.Account</span><span class="username_v1">visible.account</span></section>
 		<header class="titleWrapper_v1"><h1 class="title_v1">Alpha</h1></header>
 		<div data-list-item-id="private-channels___999" aria-current="page" aria-label="Direct Message with Alpha"><img class="avatar_v1" src="https://cdn.discordapp.com/avatars/2/alpha.png"><span class="name_v1">Alpha</span><a href="https://discord.com/channels/@me/999">Alpha direct DM</a></div>
-		<ol data-list-id="chat-messages" data-channel-id="999"><li data-list-item-id="chat-messages___1" data-message-direction="incoming"><span class="username_v1">Alpha</span><time datetime="2026-08-17T08:01:00.000Z">08:01</time><div class="messageContent_v1">https://private.example/x</div></li></ol>`
+		<ol data-list-id="chat-messages" data-channel-id="999"><li data-list-item-id="chat-messages___1" data-message-direction="outgoing"><span class="username_v1">Me</span><time datetime="2026-08-17T08:01:00.000Z">08:01</time><div class="messageContent_v1">https://private.example/x</div></li></ol>`
 	let next = 0
 	return {
 		window,
@@ -23,22 +23,36 @@ function fixture() {
 	}
 }
 
-function index(handler: ReturnType<typeof createDiscordConversationContentHandler>) {
-	const snapshot = handler({ type: 'DISCORD_SESSIONS_SCAN_V1', generation: 3 }) as any
+function index(handler: ReturnType<typeof createDiscordConversationContentHandler>, generation = 3) {
+	const snapshot = handler({ type: 'DISCORD_SESSIONS_SCAN_V1', generation }) as any
 	return snapshot.directMessages[0].targetRef as string
 }
 
-function read(handler: ReturnType<typeof createDiscordConversationContentHandler>, targetRef: string, deadlineAt = Date.now() + 1_000) {
+function read(
+	handler: ReturnType<typeof createDiscordConversationContentHandler>,
+	targetRef: string,
+	deadlineAt = Date.now() + 1_000,
+	generation = 3
+) {
 	return handler({
-		type: 'DISCORD_CONVERSATION_READ_V1', generation: 3, targetRef, limit: 20, maxChars: 8000, deadlineAt,
+		type: 'DISCORD_CONVERSATION_READ_V1', generation, targetRef, limit: 20, maxChars: 8000, deadlineAt,
 	})
 }
 
 describe('Discord conversation content responder', () => {
 	it('links a real indexed DOM target to redacted text only', () => {
 		const { handler } = fixture()
-		const result = read(handler, index(handler)) as any
-		expect(result.messages).toEqual([expect.objectContaining({ text: '[URL omitted]' })])
+		const snapshot = handler({ type: 'DISCORD_SESSIONS_SCAN_V1', generation: 3 }) as any
+		expect(snapshot.accountSummary).toEqual({
+			username: '[URL omitted]',
+			displayName: '[URL omitted]',
+			avatarUrl: null,
+		})
+		expect(JSON.stringify(snapshot)).not.toContain('visible.account')
+		const result = read(handler, snapshot.directMessages[0].targetRef) as any
+		expect(result.messages).toEqual([
+			expect.objectContaining({ direction: 'outgoing', text: '[URL omitted]' }),
+		])
 		const snapshotTextFields = [
 			result.friend.displayName,
 			...result.messages.flatMap((message: any) => [message.senderDisplayName, message.visibleTime, message.text]),
@@ -46,6 +60,21 @@ describe('Discord conversation content responder', () => {
 		for (const value of snapshotTextFields) {
 			if (value !== null) expect(containsUrlLikeText(value)).toBe(false)
 		}
+	})
+
+	it('replaces the private account baseline on refresh and generation change', () => {
+		const account = fixture()
+		const firstRef = index(account.handler)
+		account.window.document.querySelector('.displayName_v1')!.textContent = 'Other.Account'
+		account.window.document.querySelector('.panels_v1 .username_v1')!.textContent = 'other.account'
+		expect(read(account.handler, firstRef)).toEqual({ errorCode: 'DISCORD_CONVERSATION_ACCOUNT_CHANGED' })
+
+		const refreshedRef = index(account.handler)
+		expect((read(account.handler, refreshedRef) as any).messages[0].direction).toBe('outgoing')
+
+		const nextGenerationRef = index(account.handler, 4)
+		expect(read(account.handler, refreshedRef)).toEqual({ errorCode: 'DISCORD_CONVERSATION_TARGET_STALE' })
+		expect((read(account.handler, nextGenerationRef, Date.now() + 1_000, 4) as any).messages[0].direction).toBe('outgoing')
 	})
 
 	it('fails closed for unindexed, changed-account, changed-page, detached, implicit-group, and expired reads', () => {
