@@ -451,20 +451,26 @@ function isDirectMessagePreparationResponse(value: unknown): value is { success:
 }
 
 function isDirectMessageSendResponse(value: unknown): value is { success: true; result: DiscordSendResult } {
-	if (!value || typeof value !== 'object' || Array.isArray(value)) return false
-	if (Object.keys(value).sort().join('\n') !== ['result', 'success'].join('\n')) return false
-	if ((value as any).success !== true) return false
-	const result = (value as any).result
-	if (!result || typeof result !== 'object' || Array.isArray(result)) return false
-	const keys = Object.keys(result).sort().join('\n')
-	if (result.status === 'sent') {
-		return keys === ['observedAt', 'status'].join('\n') && isCanonicalObservedAt(result.observedAt)
+	if (!hasExactOwnKeys(value, ['result', 'success']) || value.success !== true) return false
+	const result = value.result
+	if (hasExactOwnKeys(result, ['observedAt', 'status']) && result.status === 'sent') {
+		return isCanonicalObservedAt(result.observedAt)
 	}
-	if (result.status === 'unknown') {
-		return keys === ['errorCode', 'status'].join('\n') && result.errorCode === 'DISCORD_SEND_RESULT_UNKNOWN'
+	if (hasExactOwnKeys(result, ['errorCode', 'status']) && result.status === 'unknown') {
+		return result.errorCode === 'DISCORD_SEND_RESULT_UNKNOWN'
 	}
-	return result.status === 'failed' && keys === ['errorCode', 'status'].join('\n') &&
+	return hasExactOwnKeys(result, ['errorCode', 'status']) && result.status === 'failed' &&
 		typeof result.errorCode === 'string' && DIRECT_MESSAGE_FAILED_CODES.has(result.errorCode)
+}
+
+function hasExactOwnKeys(
+	value: unknown,
+	expectedKeys: readonly string[]
+): value is Record<string, unknown> {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+	const ownKeys = Object.keys(value)
+	return ownKeys.length === expectedKeys.length &&
+		expectedKeys.every((key) => Object.prototype.hasOwnProperty.call(value, key))
 }
 
 function isCanonicalObservedAt(value: unknown): boolean {

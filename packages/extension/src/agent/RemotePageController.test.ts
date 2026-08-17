@@ -281,6 +281,12 @@ describe('RemotePageController Discord send result validation', () => {
 		['outer response with inherited success', Object.assign(Object.create({ success: true }), {
 			result: { status: 'sent', observedAt: '2026-08-17T00:00:00.000Z' },
 		})],
+		['outer response with a key-join collision and inherited envelope', Object.assign(Object.create({
+			success: true,
+			result: { status: 'sent', observedAt: '2026-08-17T00:00:00.000Z' },
+		}), {
+			['result\nsuccess']: true,
+		})],
 		['outer response with success false', {
 			success: false,
 			result: { status: 'sent', observedAt: '2026-08-17T00:00:00.000Z' },
@@ -292,6 +298,14 @@ describe('RemotePageController Discord send result validation', () => {
 		['non-canonical sent timestamp', { success: true, result: { status: 'sent', observedAt: 'not-an-iso-timestamp' } }],
 		['non-canonical unknown code', { success: true, result: { status: 'unknown', errorCode: 'WRONG' } }],
 		['non-whitelisted failed code', { success: true, result: { status: 'failed', errorCode: 'EVIL' } }],
+		['nested result with a key-join collision and inherited sent fields', {
+			success: true,
+			result: Object.assign(Object.create({
+				status: 'sent', observedAt: '2026-08-17T00:00:00.000Z',
+			}), {
+				['observedAt\nstatus']: true,
+			}),
+		}],
 	])('normalizes a %s directly to the canonical unknown result', async (_case, remoteResult) => {
 		await expect(sendDiscordDirectMessageWithRemoteResult(remoteResult)).resolves.toEqual({
 			status: 'unknown', errorCode: 'DISCORD_SEND_RESULT_UNKNOWN',
