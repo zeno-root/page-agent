@@ -1,5 +1,5 @@
 import { Window } from 'happy-dom'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { sendDiscordDirectMessage } from './DiscordMessageSender'
 import type { DiscordTargetRegistry } from './types'
@@ -130,6 +130,82 @@ describe('sendDiscordDirectMessage', () => {
 		})
 	})
 
+	it('uses incoming message ids when proving the new outgoing row is globally later', async () => {
+		const input = valid()
+		const incoming = input.document.createElement('li')
+		incoming.setAttribute('data-message-direction', 'incoming')
+		incoming.setAttribute('data-message-id', '200')
+		incoming.innerHTML = '<div class="messageContent_v1">incoming history</div>'
+		input.document.querySelector('[data-list-id="chat-messages"]')!.append(incoming)
+
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'unknown', errorCode: 'DISCORD_SEND_RESULT_UNKNOWN',
+		})
+	})
+
+	it('accepts a new outgoing row strictly later than the incoming global maximum', async () => {
+		const input = valid()
+		const incoming = input.document.createElement('li')
+		incoming.setAttribute('data-message-direction', 'incoming')
+		incoming.setAttribute('data-message-id', '200')
+		incoming.innerHTML = '<div class="messageContent_v1">incoming history</div>'
+		input.document.querySelector('[data-list-id="chat-messages"]')!.append(incoming)
+		input.composer.addEventListener('keydown', () => {
+			input.document.querySelector('[data-message-id="100"]')?.setAttribute('data-message-id', '201')
+		})
+
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'sent', observedAt: expect.any(String),
+		})
+	})
+
+	it('does not press Enter when a historical incoming row has no stable Discord id', async () => {
+		const input = valid()
+		let enterCount = 0
+		const incoming = input.document.createElement('li')
+		incoming.setAttribute('data-message-direction', 'incoming')
+		incoming.innerHTML = '<div class="messageContent_v1">incoming history</div>'
+		input.document.querySelector('[data-list-id="chat-messages"]')!.append(incoming)
+		input.composer.addEventListener('keydown', () => { enterCount += 1 })
+
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'unknown', errorCode: 'DISCORD_SEND_RESULT_UNKNOWN',
+		})
+		expect(enterCount).toBe(0)
+	})
+
+	it('does not press Enter when the current conversation container is not unique', async () => {
+		const input = valid()
+		let enterCount = 0
+		const duplicate = input.document.createElement('ol')
+		duplicate.setAttribute('data-list-id', 'chat-messages')
+		duplicate.setAttribute('data-channel-id', '999')
+		input.document.body.append(duplicate)
+		input.composer.addEventListener('keydown', () => { enterCount += 1 })
+
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'unknown', errorCode: 'DISCORD_SEND_RESULT_UNKNOWN',
+		})
+		expect(enterCount).toBe(0)
+	})
+
+	it('accepts the first stable outgoing row only when the unique conversation is truly empty', async () => {
+		await expect(sendDiscordDirectMessage(valid())).resolves.toEqual({
+			status: 'sent', observedAt: expect.any(String),
+		})
+	})
+
+	it('does not count a non-message utility child as conversation history', async () => {
+		const input = valid()
+		const divider = input.document.createElement('div')
+		divider.setAttribute('role', 'separator')
+		input.document.querySelector('[data-list-id="chat-messages"]')!.append(divider)
+
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'sent', observedAt: expect.any(String),
+		})
+	})
+
 	it('waits for a delayed stable id on a new exact outgoing row before reporting sent', async () => {
 		const input = valid()
 		input.composer.addEventListener('keydown', () => {
@@ -141,6 +217,37 @@ describe('sendDiscordDirectMessage', () => {
 			queueMicrotask(() => row.setAttribute('data-message-id', '101'))
 		})
 		await expect(sendDiscordDirectMessage(input)).resolves.toMatchObject({ status: 'sent' })
+	})
+
+	it('classifies immediately when a new exact row is later marked as self-authored', async () => {
+		vi.useFakeTimers()
+		try {
+			const harness = fixture((composer) => { composer.textContent = '' })
+			const input = {
+				...harness,
+				targetRef: 'dm_friend',
+				conversationNonce: 'conversation_1',
+				message: 'draft reply',
+				authorizationToken: 'authorization_1',
+				observationTimeoutMs: 100,
+			}
+			input.composer.addEventListener('beforeinput', () => {
+				const row = input.document.createElement('li')
+				row.setAttribute('data-message-id', '100')
+				row.innerHTML = '<div class="messageContent_v1">draft reply</div>'
+				input.document.querySelector('[data-list-id="chat-messages"]')!.append(row)
+				setTimeout(() => row.setAttribute('data-is-self', 'true'), 1)
+			})
+
+			let settled: Awaited<ReturnType<typeof sendDiscordDirectMessage>> | undefined
+			void sendDiscordDirectMessage(input).then((result) => { settled = result })
+			await vi.advanceTimersByTimeAsync(1)
+			await Promise.resolve()
+			expect(settled).toEqual({ status: 'sent', observedAt: expect.any(String) })
+		} finally {
+			await vi.runAllTimersAsync()
+			vi.useRealTimers()
+		}
 	})
 
 	it('refuses to overwrite a visible pre-existing composer draft', async () => {

@@ -302,7 +302,7 @@ export class RemotePageController {
 			})
 			return isDirectMessageSendResponse(response)
 				? response.result
-				: directMessageFailed('DISCORD_SEND_RESULT_UNKNOWN')
+				: directMessageUnknown()
 		} catch (error) {
 			return directMessageFailed(errorCode(error))
 		}
@@ -473,6 +473,10 @@ function isCanonicalObservedAt(value: unknown): boolean {
 
 function directMessageFailed(errorCode: string): DiscordSendResult {
 	return { status: 'failed', errorCode }
+}
+
+function directMessageUnknown(): DiscordSendResult {
+	return { status: 'unknown', errorCode: 'DISCORD_SEND_RESULT_UNKNOWN' }
 }
 
 interface DomActionReturn {

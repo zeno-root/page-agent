@@ -37,7 +37,8 @@ export async function sendDiscordDirectMessage(
 	// Never replace a user's draft. A non-empty textbox is a deterministic local
 	// refusal, rather than a best-effort attempt to restore the draft later.
 	if (composer.textContent !== '') return failed('DISCORD_SEND_COMPOSER_NOT_EMPTY')
-	const outgoingBefore = snapshotOutgoingRows(input.document, channelId)
+	const messagesBefore = snapshotMessageRows(input.document, channelId)
+	if (!messagesBefore.provable) return unknown()
 
 	composer.focus()
 	const beforeInputAccepted = composer.dispatchEvent(inputEvent(view, 'beforeinput', input.message, true))
@@ -64,7 +65,7 @@ export async function sendDiscordDirectMessage(
 	composer.dispatchEvent(new view.KeyboardEvent('keydown', {
 		key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, composed: true,
 	}))
-	return observeOutcome(input.document, composer, channelId, input.message, outgoingBefore, input.observationTimeoutMs)
+	return observeOutcome(input.document, composer, channelId, input.message, messagesBefore, input.observationTimeoutMs)
 }
 
 function inputEvent(view: Window, type: 'beforeinput' | 'input', data: string, cancelable: boolean): Event {
@@ -144,14 +145,14 @@ async function observeOutcome(
 	composer: HTMLElement,
 	channelId: string,
 	message: string,
-	outgoingBefore: OutgoingRowSnapshot,
+	messagesBefore: MessageRowSnapshot,
 	timeoutMs: number | undefined
 ): Promise<DiscordSendResult> {
 	const timeout = boundedTimeout(timeoutMs)
 	const classify = (): DiscordSendResult | null => {
 		if (!composer.isConnected || !isCurrentComposer(document, composer, channelId)) return unknown()
 		if (deterministicRejection(composer, channelId)) return failed('DISCORD_SEND_REJECTED')
-		if (composer.textContent === '' && hasNewExactOutgoingMessage(document, channelId, message, outgoingBefore)) {
+		if (composer.textContent === '' && hasNewExactOutgoingMessage(document, channelId, message, messagesBefore)) {
 			return { status: 'sent', observedAt: new Date().toISOString() }
 		}
 		return null
@@ -180,7 +181,7 @@ async function observeOutcome(
 		const observer = new observerConstructor(inspect)
 		observer.observe(document.body, {
 			childList: true, subtree: true, characterData: true, attributes: true,
-			attributeFilter: ['data-send-state', 'aria-invalid', 'contenteditable', 'id', 'data-message-id', 'data-list-item-id', 'data-message-direction'],
+			attributeFilter: ['data-send-state', 'aria-invalid', 'contenteditable', 'id', 'data-message-id', 'data-list-item-id', 'data-message-direction', 'data-is-self'],
 		})
 		const timer = setTimeout(() => finish(classify() ?? unknown()), timeout)
 		inspect()
@@ -202,23 +203,29 @@ function deterministicRejection(composer: HTMLElement, channelId: string): boole
 		composer.closest(`[data-channel-id="${channelId}"]`)?.getAttribute('data-send-state') === 'failed'
 }
 
-interface OutgoingRowSnapshot {
+interface MessageRowSnapshot {
+	container: HTMLElement | null
 	elements: Set<HTMLElement>
 	stableIds: Set<string>
 	maxStableId: string | null
 	totalRows: number
 	allRowsStable: boolean
+	provable: boolean
 }
 
-function snapshotOutgoingRows(document: Document, channelId: string): OutgoingRowSnapshot {
-	const elements = new Set(outgoingRows(document, channelId))
-	const stableIds = [...elements].map(stableOutgoingRowId)
+function snapshotMessageRows(document: Document, channelId: string): MessageRowSnapshot {
+	const container = currentConversationContainer(document, channelId)
+	const elements = new Set(container ? messageRows(container) : [])
+	const stableIds = [...elements].map(stableMessageRowId)
+	const allRowsStable = stableIds.every((value) => value !== null)
 	return {
+		container,
 		elements,
 		stableIds: new Set(stableIds.filter((value): value is string => value !== null)),
 		maxStableId: maximumStableId(stableIds.filter((value): value is string => value !== null)),
 		totalRows: elements.size,
-		allRowsStable: stableIds.every((value) => value !== null),
+		allRowsStable,
+		provable: container !== null && allRowsStable,
 	}
 }
 
@@ -226,16 +233,18 @@ function hasNewExactOutgoingMessage(
 	document: Document,
 	channelId: string,
 	message: string,
-	before: OutgoingRowSnapshot
+	before: MessageRowSnapshot
 ): boolean {
-	const rows = outgoingRows(document, channelId)
-	if (before.totalRows > 0 && !before.allRowsStable) return false
+	const container = currentConversationContainer(document, channelId)
+	if (!before.provable || !container || container !== before.container) return false
+	const rows = messageRows(container)
 	if ([...before.elements].some((row) => !rows.includes(row))) return false
 	for (const row of rows) {
 		// A recycled/pre-existing row is ambiguous even if its text now happens to
 		// match; it cannot prove that this Enter produced a new outgoing message.
 		if (before.elements.has(row)) continue
-		const stableId = stableOutgoingRowId(row)
+		if (!isOutgoingRow(row)) continue
+		const stableId = stableMessageRowId(row)
 		if (stableId === null || before.stableIds.has(stableId) ||
 			(before.maxStableId !== null && !strictlyAfter(stableId, before.maxStableId))) continue
 		for (const content of row.querySelectorAll<HTMLElement>('[class*="messageContent_"], [data-message-content]')) {
@@ -245,17 +254,31 @@ function hasNewExactOutgoingMessage(
 	return false
 }
 
-function outgoingRows(document: Document, channelId: string): HTMLElement[] {
+function currentConversationContainer(document: Document, channelId: string): HTMLElement | null {
 	const containers = [...document.querySelectorAll<HTMLElement>('[data-list-id="chat-messages"][data-channel-id]')].filter((container) =>
 		container.getAttribute('data-channel-id') === channelId &&
 		!container.closest('[role="dialog"]') && isVisibleDiscordElement(container)
 	)
-	if (containers.length !== 1) return []
-	return [...containers[0]!.querySelectorAll<HTMLElement>('[data-message-direction="outgoing"], [data-is-self="true"]')]
+	return containers.length === 1 ? containers[0]! : null
+}
+
+function messageRows(container: HTMLElement): HTMLElement[] {
+	return [...container.children]
+		.map((row) => row as HTMLElement)
+		.filter((row) => isMessageRow(row))
 		.filter((row) => isVisibleDiscordElement(row))
 }
 
-function stableOutgoingRowId(row: HTMLElement): string | null {
+function isMessageRow(row: HTMLElement): boolean {
+	return row.matches('[data-message-direction], [data-is-self], [data-message-id], [data-list-item-id^="chat-messages___"], [id^="chat-messages-"]') ||
+		row.querySelector('[class*="messageContent_"], [data-message-content]') !== null
+}
+
+function isOutgoingRow(row: HTMLElement): boolean {
+	return row.getAttribute('data-message-direction') === 'outgoing' || row.getAttribute('data-is-self') === 'true'
+}
+
+function stableMessageRowId(row: HTMLElement): string | null {
 	const raw = row.getAttribute('data-message-id') ?? row.getAttribute('data-list-item-id') ?? row.id
 	const decimal = /(?:^|___|-)(\d+)$/.exec(raw ?? '')?.[1]
 	return decimal ? decimal.replace(/^0+/, '') || '0' : null

@@ -28,6 +28,34 @@ const selectedUploadFile = {
 	size: 5,
 }
 
+async function sendDiscordDirectMessageWithRemoteResult(remoteResult: unknown) {
+	const { sendMessage } = installChromeMock()
+	sendMessage.mockImplementation(async (message: any) => {
+		if (message?.type === 'DISCORD_DIRECT_MESSAGE_PREPARE_V1') {
+			return { success: true, targetSummary: 'Direct message with Alpha' }
+		}
+		if (message?.type === 'DISCORD_DIRECT_MESSAGE_SEND_V1') return remoteResult
+		return null
+	})
+	const gate = new DiscordConfirmationGate({ createId: () => 'confirmation-direct-message' })
+	const controller = new RemotePageController(
+		createTabsController('https://discord.com/channels/@me/999'),
+		{
+			discordConfirmation: {
+				gate,
+				getTaskContext: () => ({ taskId: 'task-1', connectionId: 'connection-1', tabId: 9 }),
+				onConfirmationRequired: () => {},
+			},
+		}
+	)
+	const pending = controller.sendDiscordDirectMessage({
+		targetRef: 'dm_friend', conversationNonce: 'conversation_1', message: 'exact body',
+	})
+	await vi.waitFor(() => expect(gate.current()?.confirmationId).toBe('confirmation-direct-message'))
+	gate.resolve({ confirmationId: 'confirmation-direct-message', decision: 'approve' })
+	return pending
+}
+
 describe('RemotePageController executeJavascript', () => {
 	afterEach(() => {
 		delete (globalThis as any).chrome
@@ -234,5 +262,31 @@ describe('RemotePageController executeJavascript', () => {
 		await expect(controller.sanitizeToolTelemetry('scroll', { down: true })).resolves.toEqual({
 			input: { down: true }, redacted: false,
 		})
+	})
+})
+
+describe('RemotePageController Discord send result validation', () => {
+	afterEach(() => {
+		delete (globalThis as any).chrome
+	})
+
+	it.each([
+		['missing response', undefined],
+		['malformed response', { success: true, result: null }],
+		['non-canonical sent timestamp', { success: true, result: { status: 'sent', observedAt: 'not-an-iso-timestamp' } }],
+		['non-canonical unknown code', { success: true, result: { status: 'unknown', errorCode: 'WRONG' } }],
+		['non-whitelisted failed code', { success: true, result: { status: 'failed', errorCode: 'EVIL' } }],
+	])('normalizes a %s directly to the canonical unknown result', async (_case, remoteResult) => {
+		await expect(sendDiscordDirectMessageWithRemoteResult(remoteResult)).resolves.toEqual({
+			status: 'unknown', errorCode: 'DISCORD_SEND_RESULT_UNKNOWN',
+		})
+	})
+
+	it.each([
+		{ status: 'sent', observedAt: '2026-08-17T00:00:00.000Z' },
+		{ status: 'unknown', errorCode: 'DISCORD_SEND_RESULT_UNKNOWN' },
+		{ status: 'failed', errorCode: 'DISCORD_SEND_REJECTED' },
+	])('preserves a strictly valid remote result %#', async (result) => {
+		await expect(sendDiscordDirectMessageWithRemoteResult({ success: true, result })).resolves.toEqual(result)
 	})
 })
