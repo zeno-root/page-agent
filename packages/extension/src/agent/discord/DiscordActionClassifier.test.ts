@@ -38,6 +38,10 @@ describe('classifyDiscordAction', () => {
 		)
 	})
 
+	it('classifies the dedicated direct-message send adapter action as a send mutation', () => {
+		expect(classifyDiscordAction({ action: 'send_discord_direct_message' })).toBe('send_message')
+	})
+
 	it.each([
 		['accept_invite', '<a href=/invite>Accept Invite</a>'],
 		['delete_message', '<a href=/messages/1/delete>Delete Message</a>'],

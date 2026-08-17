@@ -11,6 +11,7 @@ function fixture() {
 		<section class="panels_v1"><span class="displayName_v1">Visible.Account</span><span class="username_v1">visible.account</span></section>
 		<header class="titleWrapper_v1"><h1 class="title_v1">Alpha</h1></header>
 		<div data-list-item-id="private-channels___999" aria-current="page" aria-label="Direct Message with Alpha"><img class="avatar_v1" src="https://cdn.discordapp.com/avatars/2/alpha.png"><span class="name_v1">Alpha</span><a href="https://discord.com/channels/@me/999">Alpha direct DM</a></div>
+		<div data-channel-id="999"><div role="textbox" contenteditable="true" data-channel-id="999"></div></div>
 		<ol data-list-id="chat-messages" data-channel-id="999"><li data-list-item-id="chat-messages___1" data-message-direction="outgoing"><span class="username_v1">Me</span><time datetime="2026-08-17T08:01:00.000Z">08:01</time><div class="messageContent_v1">https://private.example/x</div></li></ol>`
 	let next = 0
 	return {
@@ -40,6 +41,31 @@ function read(
 }
 
 describe('Discord conversation content responder', () => {
+	it('sends only to the current indexed friend using the latest conversation nonce', async () => {
+		const { handler, window } = fixture()
+		const targetRef = index(handler)
+		const snapshot = read(handler, targetRef) as any
+		const composer = window.document.querySelector('[role="textbox"]') as unknown as HTMLElement
+		composer.addEventListener('keydown', () => {
+			composer.textContent = ''
+			window.document.querySelector('[data-list-id="chat-messages"]')!.insertAdjacentHTML(
+				'beforeend',
+				'<li data-message-direction="outgoing"><div class="messageContent_v1">exact draft</div></li>'
+			)
+		})
+
+		expect(await handler({
+			type: 'DISCORD_DIRECT_MESSAGE_SEND_V1', targetRef, conversationNonce: 'conversation_other',
+			message: 'exact draft', authorizationToken: 'authorization_1',
+		})).toEqual({ errorCode: 'DISCORD_SEND_CONVERSATION_STALE' })
+		expect(composer.textContent).toBe('')
+
+		expect(await handler({
+			type: 'DISCORD_DIRECT_MESSAGE_SEND_V1', targetRef, conversationNonce: snapshot.conversationNonce,
+			message: 'exact draft', authorizationToken: 'authorization_1',
+		})).toEqual({ status: 'sent', observedAt: expect.any(String) })
+	})
+
 	it('links a real indexed DOM target to redacted text only', () => {
 		const { handler } = fixture()
 		const snapshot = handler({ type: 'DISCORD_SESSIONS_SCAN_V1', generation: 3 }) as any

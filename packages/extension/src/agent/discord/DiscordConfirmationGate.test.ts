@@ -57,7 +57,7 @@ describe('DiscordConfirmationGate', () => {
 
 		for (const changed of [
 			{ connectionId: 'connection-2' }, { tabId: 8 }, { actionType: 'edit_message' as const },
-			{ targetSummary: 'other target' }, { contentSummary: 'different summary' }, { content: 'HELLO' },
+			{ targetSummary: 'other target' }, { content: 'HELLO' },
 		]) {
 			const changedGate = new DiscordConfirmationGate({ createId: () => `changed-${JSON.stringify(changed)}` })
 			changedGate.prepare(action())
@@ -116,6 +116,41 @@ describe('DiscordConfirmationGate', () => {
 			() => gate.consume(action({ content: '00001a94' })),
 			'PAGE_AGENT_CONFIRMATION_TARGET_CHANGED'
 		)
+	})
+
+	it('binds a direct-message approval to its full content and current conversation nonce', () => {
+		const gate = new DiscordConfirmationGate({ createId: () => 'c1' })
+		const approved = action({
+			content: 'exact draft',
+			contentSummary: '12 characters',
+			bindingValue: 'conversation_1',
+		})
+		gate.prepare(approved)
+		gate.resolve({ confirmationId: 'c1', decision: 'approve' })
+
+		expectCode(
+			() => gate.consume({ ...approved, bindingValue: 'conversation_2' }),
+			'PAGE_AGENT_CONFIRMATION_TARGET_CHANGED'
+		)
+
+		const summaryOnly = new DiscordConfirmationGate({ createId: () => 'c2' })
+		summaryOnly.prepare(approved)
+		summaryOnly.resolve({ confirmationId: 'c2', decision: 'approve' })
+		expect(() => summaryOnly.consume({ ...approved, contentSummary: 'edited display summary' })).not.toThrow()
+	})
+
+	it('exports the approved direct-message binding only to the transient authorization handoff', () => {
+		const gate = new DiscordConfirmationGate({ createId: () => 'c1' })
+		const approved = action({
+			targetSummary: 'Alpha direct-message composer', content: 'exact draft',
+			bindingValue: 'conversation_1',
+		})
+		gate.prepare(approved)
+		expect(gate.resolve({ confirmationId: 'c1', decision: 'approve' })).toMatchObject({
+			confirmationId: 'c1', tabId: 7, actionType: 'send_message',
+			targetSummary: 'Alpha direct-message composer', content: 'exact draft',
+			bindingValue: 'conversation_1',
+		})
 	})
 
 	it('settles an awaiting action deterministically on approve, reject, timeout, and revoke', async () => {

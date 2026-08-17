@@ -54,6 +54,13 @@ export interface DiscordBrowserApi {
 					maxChars: 8000
 					deadlineAt: number
 				  }
+				| {
+						type: 'DISCORD_DIRECT_MESSAGE_SEND_V1'
+						targetRef: string
+						conversationNonce: string
+						message: string
+						authorizationToken: string
+				  }
 		): Promise<unknown>
 	}
 }

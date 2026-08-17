@@ -18,12 +18,23 @@ export interface DiscordRiskConfirmation extends Omit<DiscordRiskyActionInput, '
 	expiresAt: number
 }
 
+export interface DiscordConfirmationAuthorization {
+	confirmationId: string
+	authorizationToken: string
+	tabId: number
+	actionType: Exclude<DiscordActionType, 'safe'>
+	targetSummary: string
+	content: string | null
+	bindingValue: string | null
+}
+
 type Decision = 'pending' | 'approved'
 type TombstoneOutcome = 'rejected' | 'expired' | 'consumed' | 'target_changed' | 'revoked'
 
 interface ActiveRecord {
 	confirmation: DiscordRiskConfirmation
 	exactBinding: string
+	bindingValue: string | null
 	decision: Decision
 	timeoutId: ReturnType<typeof setTimeout> | null
 	waiter: { resolve: () => void; reject: (error: Error) => void } | null
@@ -65,7 +76,8 @@ export class DiscordConfirmationGate {
 			expiresAt: this.now() + this.ttlMs,
 		})
 		const active: ActiveRecord = {
-			confirmation, exactBinding, decision: 'pending', timeoutId: null, waiter: null,
+			confirmation, exactBinding, bindingValue: input.bindingValue ?? null,
+			decision: 'pending', timeoutId: null, waiter: null,
 			authorizationToken: null,
 		}
 		active.timeoutId = setTimeout(() => {
@@ -76,9 +88,7 @@ export class DiscordConfirmationGate {
 		return confirmation
 	}
 
-	resolve(input: { confirmationId: string; decision: 'approve' | 'reject' }): {
-		confirmationId: string; authorizationToken: string; tabId: number
-	} | null {
+	resolve(input: { confirmationId: string; decision: 'approve' | 'reject' }): DiscordConfirmationAuthorization | null {
 		this.expireIfNeeded()
 		if (!this.active || !constantTimeEqual(this.active.confirmation.confirmationId, input.confirmationId)) {
 			throw confirmationError('PAGE_AGENT_CONFIRMATION_EXPIRED')
@@ -100,6 +110,10 @@ export class DiscordConfirmationGate {
 			confirmationId: this.active.confirmation.confirmationId,
 			authorizationToken: this.active.authorizationToken,
 			tabId: this.active.confirmation.tabId,
+			actionType: this.active.confirmation.actionType,
+			targetSummary: this.active.confirmation.targetSummary,
+			content: this.active.confirmation.content,
+			bindingValue: this.active.bindingValue,
 		}
 	}
 
@@ -177,7 +191,7 @@ export class DiscordConfirmationGate {
 function canonicalBinding(input: DiscordRiskyActionInput): string {
 	return JSON.stringify([
 		input.taskId, input.connectionId, input.tabId, input.actionType, input.targetSummary,
-		input.contentSummary, input.content, input.bindingValue ?? null,
+		input.content, input.bindingValue ?? null,
 	])
 }
 
@@ -193,7 +207,7 @@ export function activateDiscordConfirmationGate(gate: DiscordConfirmationGate): 
 export function resolveActiveDiscordConfirmation(input: {
 	confirmationId: string
 	decision: 'approve' | 'reject'
-}): { confirmationId: string; authorizationToken: string; tabId: number } | null {
+}): DiscordConfirmationAuthorization | null {
 	if (!activeGate) throw confirmationError('PAGE_AGENT_CONFIRMATION_EXPIRED')
 	return activeGate.resolve(input)
 }

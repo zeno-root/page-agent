@@ -9,6 +9,7 @@ import {
 	handleDiscordTabsScanMessage,
 	scanDiscordTabs,
 } from './DiscordTabs.background'
+import { handleDiscordConfirmationAuthorizationMessage } from '../RemotePageController.background'
 import type { DiscordBrowserApi, DiscordDomObservation } from './types'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -599,6 +600,69 @@ describe('Discord scan message contract', () => {
 		await vi.waitFor(() => expect(response).toHaveBeenCalledWith({
 			success: false, error: 'DISCORD_CONVERSATION_UNSUPPORTED',
 		}))
+	})
+
+	it('routes only an exact current-DM send request and never echoes its message or authorization token', async () => {
+		const api = browserApi({
+			tabs: [{ id: 42, windowId: 7, url: 'https://discord.com/channels/@me/99' }],
+			sendMessage: vi.fn(async (_tabId: number, message: { type: string }) =>
+				message.type === 'DISCORD_DIRECT_MESSAGE_SEND_V1'
+					? { status: 'sent', observedAt: '2026-08-17T08:09:10.000Z' }
+					: readyObservation
+			),
+		})
+		const response = vi.fn()
+		const request = {
+			type: 'DISCORD_DIRECT_MESSAGE_SEND_V1', tabId: 42, targetRef: 'dm_opaque',
+			conversationNonce: 'conversation_1', message: 'exact draft', authorizationToken: 'authorization_1',
+		}
+		const authorizationResponse = vi.fn()
+		handleDiscordConfirmationAuthorizationMessage({
+			type: 'DISCORD_CONFIRMATION_APPROVED_V1', confirmationId: 'direct-send-1',
+			authorizationToken: 'authorization_1', tabId: 42, actionType: 'send_message',
+			targetSummary: 'Alpha direct-message composer', content: 'exact draft', bindingValue: 'conversation_1',
+		}, {
+			url: 'https://indofun.ai/page-agent', frameId: 0,
+			tab: { id: 17, url: 'https://indofun.ai/page-agent' },
+		} as chrome.runtime.MessageSender, authorizationResponse)
+		expect(authorizationResponse).toHaveBeenCalledWith({ success: true })
+
+		expect(handleDiscordTabsScanMessage(
+			request, { tab: { url: 'https://indofun.ai/page-agent' } }, response, api
+		)).toBe(true)
+		await vi.waitFor(() => expect(response).toHaveBeenCalledWith({
+			success: true, result: { status: 'sent', observedAt: '2026-08-17T08:09:10.000Z' },
+		}))
+		expect(api.tabs.sendMessage).toHaveBeenCalledWith(42, {
+			type: 'DISCORD_DIRECT_MESSAGE_SEND_V1', targetRef: 'dm_opaque',
+			conversationNonce: 'conversation_1', message: 'exact draft', authorizationToken: 'authorization_1',
+		})
+		expect(JSON.stringify(response.mock.calls)).not.toContain('exact draft')
+		expect(JSON.stringify(response.mock.calls)).not.toContain('authorization_1')
+
+		const invalidResponse = vi.fn()
+		expect(handleDiscordTabsScanMessage(
+			{ ...request, extra: 'forbidden' },
+			{ tab: { url: 'https://indofun.ai/page-agent' } }, invalidResponse, api
+		)).toBeUndefined()
+		expect(invalidResponse).not.toHaveBeenCalled()
+	})
+
+	it('rejects an unregistered confirmation token before it can reach a Discord tab', async () => {
+		const api = browserApi({
+			tabs: [{ id: 42, windowId: 7, url: 'https://discord.com/channels/@me/99' }],
+			sendMessage: vi.fn(async () => ({ status: 'sent', observedAt: '2026-08-17T08:09:10.000Z' })),
+		})
+		const response = vi.fn()
+		handleDiscordTabsScanMessage({
+			type: 'DISCORD_DIRECT_MESSAGE_SEND_V1', tabId: 42, targetRef: 'dm_opaque',
+			conversationNonce: 'conversation_1', message: 'exact draft', authorizationToken: 'unregistered_1',
+		}, { tab: { url: 'https://indofun.ai/page-agent' } }, response, api)
+
+		await vi.waitFor(() => expect(response).toHaveBeenCalledWith({
+			success: true, result: { status: 'failed', errorCode: 'PAGE_AGENT_CONFIRMATION_REQUIRED' },
+		}))
+		expect(api.tabs.sendMessage).not.toHaveBeenCalled()
 	})
 	it('responds asynchronously only to a V1 request from a trusted AIGC tab', async () => {
 		const api = browserApi({

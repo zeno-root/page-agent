@@ -1,4 +1,5 @@
 import { isTrustedIndofunAigcOrigin } from '../pageBridgeAuth'
+import { consumeDiscordDirectMessageAuthorization } from '../RemotePageController.background'
 import { containsUrlLikeText } from './DiscordUrlPolicy'
 import {
 	DISCORD_ADAPTER_VERSION,
@@ -6,6 +7,7 @@ import {
 	type DiscordBrowserTab,
 	type DiscordConversationSnapshot,
 	type DiscordDomObservation,
+	type DiscordSendResult,
 	type DiscordObservedIdentity,
 	type DiscordRuntimeSender,
 	type DiscordScanStatus,
@@ -104,7 +106,8 @@ export function handleDiscordTabsScanMessage(
 		!isScanMessage(message) &&
 		!isTargetSnapshotMessage(message) &&
 		!isSessionsScanMessage(message) &&
-		!isConversationReadMessage(message)
+		!isConversationReadMessage(message) &&
+		!isDirectMessageSendMessage(message)
 	)
 		return
 	const senderHref = sender.tab?.url ?? sender.url
@@ -127,27 +130,76 @@ export function handleDiscordTabsScanMessage(
 					)
 				: message.type === 'DISCORD_CONVERSATION_READ_V1'
 					? getDiscordConversationSnapshot(browserApi, message).then((snapshot) =>
-							typeof snapshot === 'string'
-								? { success: false, error: snapshot }
-								: { success: true, snapshot }
-						)
+						typeof snapshot === 'string'
+							? { success: false, error: snapshot }
+							: { success: true, snapshot }
+					)
+					: message.type === 'DISCORD_DIRECT_MESSAGE_SEND_V1'
+						? getDiscordDirectMessageSendResult(browserApi, message).then((result) => ({ success: true, result }))
 					: getDiscordTabSnapshot(browserApi, message.tabId).then((snapshot) =>
 							snapshot
 								? { success: true, snapshot }
 								: { success: false, error: 'DISCORD_TAB_NOT_FOUND' }
 						)
-	operation.then(sendResponse).catch((error) =>
+	operation.then(sendResponse).catch((error) => {
+		if (message.type === 'DISCORD_DIRECT_MESSAGE_SEND_V1') {
+			sendResponse({
+				success: true,
+				result: { status: 'unknown', errorCode: 'DISCORD_SEND_RESULT_UNKNOWN' },
+			})
+			return
+		}
 		sendResponse({
 			success: false,
-			error:
-				message.type === 'DISCORD_CONVERSATION_READ_V1'
-					? error instanceof TabScanTimeoutError
-						? 'DISCORD_CONVERSATION_TIMEOUT'
-						: 'DISCORD_CONVERSATION_UNSUPPORTED'
-					: 'DISCORD_TAB_SCAN_FAILED',
+			error: message.type === 'DISCORD_CONVERSATION_READ_V1'
+				? error instanceof TabScanTimeoutError
+					? 'DISCORD_CONVERSATION_TIMEOUT'
+					: 'DISCORD_CONVERSATION_UNSUPPORTED'
+				: 'DISCORD_TAB_SCAN_FAILED',
 		})
-	)
+	})
 	return true
+}
+
+async function getDiscordDirectMessageSendResult(
+	browserApi: DiscordBrowserApi,
+	request: {
+		tabId: number
+		targetRef: string
+		conversationNonce: string
+		message: string
+		authorizationToken: string
+	}
+): Promise<DiscordSendResult> {
+	if (!consumeDiscordDirectMessageAuthorization({
+		tabId: request.tabId,
+		authorizationToken: request.authorizationToken,
+		message: request.message,
+		conversationNonce: request.conversationNonce,
+	})) return { status: 'failed', errorCode: 'PAGE_AGENT_CONFIRMATION_REQUIRED' }
+	const queriedTabs = await browserApi.tabs.query({ url: DISCORD_URL_PATTERNS })
+	const tab = queriedTabs.find(
+		(candidate): candidate is DiscordBrowserTab & { id: number; windowId: number } =>
+			candidate.id === request.tabId && hasTabCoordinates(candidate) && isDirectMessageUrl(candidate.url)
+	)
+	if (!tab) return { status: 'failed', errorCode: 'DISCORD_SEND_TARGET_STALE' }
+	try {
+		const response = await withTimeout(
+			browserApi.tabs.sendMessage(tab.id, {
+				type: 'DISCORD_DIRECT_MESSAGE_SEND_V1',
+				targetRef: request.targetRef,
+				conversationNonce: request.conversationNonce,
+				message: request.message,
+				authorizationToken: request.authorizationToken,
+			}),
+			TAB_SCAN_TIMEOUT_MS
+		)
+		return isDiscordSendResult(response)
+			? response
+			: { status: 'unknown', errorCode: 'DISCORD_SEND_RESULT_UNKNOWN' }
+	} catch {
+		return { status: 'unknown', errorCode: 'DISCORD_SEND_RESULT_UNKNOWN' }
+	}
 }
 
 async function getDiscordSessionSnapshot(
@@ -367,6 +419,46 @@ function isConversationReadMessage(
 	)
 }
 
+function isDirectMessageSendMessage(
+	value: unknown
+): value is {
+	type: 'DISCORD_DIRECT_MESSAGE_SEND_V1'
+	tabId: number
+	targetRef: string
+	conversationNonce: string
+	message: string
+	authorizationToken: string
+} {
+	if (!isRecord(value) || !sameKeys(
+		Object.keys(value),
+		['authorizationToken', 'conversationNonce', 'message', 'tabId', 'targetRef', 'type'].sort()
+	)) return false
+	return (
+		value.type === 'DISCORD_DIRECT_MESSAGE_SEND_V1' &&
+		Number.isSafeInteger(value.tabId) && Number(value.tabId) > 0 &&
+		typeof value.targetRef === 'string' && /^dm_[A-Za-z0-9_-]{1,124}$/.test(value.targetRef) &&
+		typeof value.conversationNonce === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value.conversationNonce) &&
+		typeof value.message === 'string' && value.message.length > 0 && value.message.length <= 2_000 &&
+		!/[\u0000-\u001f\u007f-\u009f]/.test(value.message) &&
+		typeof value.authorizationToken === 'string' && value.authorizationToken.length > 0 &&
+		value.authorizationToken.length <= 256 && !/\s|[\u0000-\u001f\u007f-\u009f]/.test(value.authorizationToken)
+	)
+}
+
+function isDiscordSendResult(value: unknown): value is DiscordSendResult {
+	if (!isRecord(value)) return false
+	if (value.status === 'sent') {
+		return sameKeys(Object.keys(value), ['observedAt', 'status']) && isIsoTimestamp(value.observedAt)
+	}
+	if (value.status === 'unknown') {
+		return sameKeys(Object.keys(value), ['errorCode', 'status']) &&
+			value.errorCode === 'DISCORD_SEND_RESULT_UNKNOWN'
+	}
+	return value.status === 'failed' &&
+		sameKeys(Object.keys(value), ['errorCode', 'status']) &&
+		typeof value.errorCode === 'string' && /^DISCORD_SEND_[A-Z_]{1,96}$/.test(value.errorCode)
+}
+
 function hasTabCoordinates(tab: DiscordBrowserTab): tab is DiscordBrowserTab & {
 	id: number
 	windowId: number
@@ -382,6 +474,15 @@ function isDiscordUrl(value: unknown): boolean {
 			url.protocol === 'https:' &&
 			(url.hostname === 'discord.com' || url.hostname.endsWith('.discord.com'))
 		)
+	} catch {
+		return false
+	}
+}
+
+function isDirectMessageUrl(value: unknown): boolean {
+	if (!isDiscordUrl(value)) return false
+	try {
+		return /^\/channels\/@me\/\d+\/?$/.test(new URL(String(value)).pathname)
 	} catch {
 		return false
 	}

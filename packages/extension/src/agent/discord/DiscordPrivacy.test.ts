@@ -225,6 +225,7 @@ describe('Discord privacy integration', () => {
 			'DiscordConversationContentHandler.ts',
 			'DiscordUrlPolicy.ts',
 			'DiscordConfirmationGate.ts',
+			'DiscordMessageSender.ts',
 		]
 		const sources = files.map((file) => ({
 			file,

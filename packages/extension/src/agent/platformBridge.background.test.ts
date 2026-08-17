@@ -30,7 +30,10 @@ describe('platform bridge background handshake', () => {
 			extensionVersion: '1.8.5',
 			protocolVersion: 2,
 			bridgeSessionId: 'session-01',
-			capabilities: ['execute', 'stop', 'taskStatus', 'appearance'],
+			capabilities: [
+				'execute', 'stop', 'taskStatus', 'appearance',
+				'discordSessionsV1', 'discordConversationV1', 'discordMessageSendV1',
+			],
 		})
 		expect(executeScript).toHaveBeenNthCalledWith(1, {
 			target: { tabId: 42 },

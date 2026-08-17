@@ -111,7 +111,12 @@ function initializeDiscordDomObserver() {
 			return
 		}
 		const response = handleConversation(message)
-		if (response !== undefined) sendResponse(response)
+		if (response !== undefined) {
+			Promise.resolve(response).then(sendResponse).catch(() => sendResponse({
+				status: 'unknown', errorCode: 'DISCORD_SEND_RESULT_UNKNOWN',
+			}))
+			return true
+		}
 	})
 }
 

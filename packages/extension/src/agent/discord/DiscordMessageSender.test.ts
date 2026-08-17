@@ -1,0 +1,100 @@
+import { Window } from 'happy-dom'
+import { describe, expect, it } from 'vitest'
+
+import { sendDiscordDirectMessage } from './DiscordMessageSender'
+import type { DiscordTargetRegistry } from './types'
+
+function fixture(onEnter: (composer: HTMLElement, document: Document) => void = () => {}) {
+	const window = new Window({ url: 'https://discord.com/channels/@me/999' })
+	window.document.body.innerHTML = `
+		<div data-list-item-id="private-channels___999" aria-current="page" data-active="true"></div>
+		<div data-channel-id="999"><div role="textbox" contenteditable="true" data-channel-id="999"></div></div>
+		<ol data-list-id="chat-messages" data-channel-id="999"></ol>`
+	const target = window.document.querySelector('[data-list-item-id]')! as unknown as Element
+	const composer = window.document.querySelector('[role="textbox"]') as unknown as HTMLElement
+	composer.addEventListener('keydown', (event) => {
+		if ((event as KeyboardEvent).key === 'Enter') onEnter(composer, window.document as unknown as Document)
+	})
+	const registry: DiscordTargetRegistry = {
+		generation: 3,
+		resolve: (targetRef) => targetRef === 'dm_friend' ? target : null,
+		resolveFriend: (targetRef) => targetRef === 'dm_friend' ? target : null,
+		register: () => 'dm_other',
+		registerFriend: () => 'dm_other',
+		clear: () => {},
+	}
+	return { document: window.document as unknown as Document, registry, composer }
+}
+
+function valid(overrides: Partial<Parameters<typeof sendDiscordDirectMessage>[0]> = {}) {
+	const harness = fixture((composer, document) => {
+		composer.textContent = ''
+		const outgoing = document.createElement('li')
+		outgoing.setAttribute('data-message-direction', 'outgoing')
+		outgoing.innerHTML = '<div class="messageContent_v1">draft reply</div>'
+		document.querySelector('[data-list-id="chat-messages"]')!.append(outgoing)
+	})
+	return {
+		...harness,
+		targetRef: 'dm_friend',
+		conversationNonce: 'conversation_1',
+		message: 'draft reply',
+		authorizationToken: 'authorization_1',
+		observationTimeoutMs: 10,
+		...overrides,
+	}
+}
+
+describe('sendDiscordDirectMessage', () => {
+	it('reports sent only after the bound composer clears and a new exact outgoing message appears', async () => {
+		await expect(sendDiscordDirectMessage(valid())).resolves.toEqual({
+			status: 'sent', observedAt: expect.any(String),
+		})
+	})
+
+	it('fails closed before input for stale, non-friend, malformed, or unsafe targets', async () => {
+		const stale = valid()
+		await expect(sendDiscordDirectMessage({ ...stale, targetRef: 'dm_missing' })).resolves.toEqual({
+			status: 'failed', errorCode: 'DISCORD_SEND_TARGET_STALE',
+		})
+		await expect(sendDiscordDirectMessage({ ...valid(), message: 'line\u0000break' })).resolves.toEqual({
+			status: 'failed', errorCode: 'DISCORD_SEND_MESSAGE_INVALID',
+		})
+		await expect(sendDiscordDirectMessage({ ...valid(), authorizationToken: '' })).resolves.toEqual({
+			status: 'failed', errorCode: 'DISCORD_SEND_AUTHORIZATION_INVALID',
+		})
+	})
+
+	it('reports a deterministic composer rejection as failed', async () => {
+		const input = valid()
+		input.composer.addEventListener('keydown', () => input.composer.setAttribute('data-send-state', 'failed'))
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'failed', errorCode: 'DISCORD_SEND_REJECTED',
+		})
+	})
+
+	it('returns unknown when the DOM disconnects after Enter and never retries the send event', async () => {
+		let enterCount = 0
+		const input = valid()
+		input.composer.addEventListener('keydown', () => {
+			enterCount += 1
+			input.composer.remove()
+		})
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'unknown', errorCode: 'DISCORD_SEND_RESULT_UNKNOWN',
+		})
+		expect(enterCount).toBe(1)
+	})
+
+	it('returns unknown when more than one current composer matches', async () => {
+		const input = valid()
+		const duplicate = input.document.createElement('div')
+		duplicate.setAttribute('role', 'textbox')
+		duplicate.setAttribute('contenteditable', 'true')
+		duplicate.setAttribute('data-channel-id', '999')
+		input.document.body.append(duplicate)
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'unknown', errorCode: 'DISCORD_SEND_RESULT_UNKNOWN',
+		})
+	})
+})

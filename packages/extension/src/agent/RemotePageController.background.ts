@@ -12,6 +12,7 @@ import { isTrustedIndofunAigcOrigin } from './pageBridgeAuth'
 const contentSecrets = new Map<number, string>()
 const approvedConfirmations = new Map<string, {
 	authorizationToken: string; tabId: number; expiresAt: number; timer: ReturnType<typeof setTimeout>
+	actionType?: string; targetSummary?: string; content?: string | null; bindingValue?: string | null
 }>()
 
 export function handleDiscordConfirmationAuthorizationMessage(
@@ -22,11 +23,7 @@ export function handleDiscordConfirmationAuthorizationMessage(
 	if (!message || typeof message !== 'object' ||
 		(message as any).type !== 'DISCORD_CONFIRMATION_APPROVED_V1') return
 	const record = message as Record<string, unknown>
-	if (!isTrustedApprovalSender(sender) ||
-		Object.keys(record).sort().join('\n') !== [
-			'authorizationToken', 'confirmationId', 'tabId', 'type',
-		].join('\n') || typeof record.confirmationId !== 'string' ||
-		typeof record.authorizationToken !== 'string' || !Number.isSafeInteger(record.tabId)) {
+	if (!isTrustedApprovalSender(sender) || !isConfirmationAuthorizationMessage(record)) {
 		sendResponse({ success: false, error: 'PAGE_AGENT_CONFIRMATION_EXPIRED' })
 		return true
 	}
@@ -45,9 +42,64 @@ export function handleDiscordConfirmationAuthorizationMessage(
 		tabId: Number(record.tabId),
 		expiresAt: Date.now() + 60_000,
 		timer,
+		...(hasDirectMessageBinding(record) ? {
+			actionType: record.actionType,
+			targetSummary: record.targetSummary,
+			content: record.content,
+			bindingValue: record.bindingValue,
+		} : {}),
 	})
 	sendResponse({ success: true })
 	return true
+}
+
+/**
+ * Consume the transient authorization before a direct-message DOM command is
+ * forwarded. The approval record is removed for both a match and a mismatch.
+ */
+export function consumeDiscordDirectMessageAuthorization(input: {
+	tabId: number
+	authorizationToken: string
+	message: string
+	conversationNonce: string
+}): boolean {
+	for (const [confirmationId, approved] of approvedConfirmations) {
+		if (!constantTimeEqual(approved.authorizationToken, input.authorizationToken)) continue
+		clearTimeout(approved.timer)
+		approvedConfirmations.delete(confirmationId)
+		return approved.expiresAt > Date.now() && approved.tabId === input.tabId &&
+			approved.actionType === 'send_message' &&
+			typeof approved.content === 'string' &&
+			typeof approved.bindingValue === 'string' &&
+			constantTimeEqual(approved.content, input.message) &&
+			constantTimeEqual(approved.bindingValue, input.conversationNonce)
+	}
+	return false
+}
+
+function isConfirmationAuthorizationMessage(record: Record<string, unknown>): record is Record<string, unknown> & {
+	confirmationId: string; authorizationToken: string; tabId: number
+} {
+	const legacyKeys = ['authorizationToken', 'confirmationId', 'tabId', 'type'].join('\n')
+	const directKeys = [
+		'actionType', 'authorizationToken', 'bindingValue', 'confirmationId', 'content', 'tabId', 'targetSummary', 'type',
+	].join('\n')
+	const keys = Object.keys(record).sort().join('\n')
+	if ((keys !== legacyKeys && keys !== directKeys) ||
+		record.type !== 'DISCORD_CONFIRMATION_APPROVED_V1' ||
+		typeof record.confirmationId !== 'string' || record.confirmationId.length === 0 ||
+		typeof record.authorizationToken !== 'string' || record.authorizationToken.length === 0 ||
+		!Number.isSafeInteger(record.tabId) || Number(record.tabId) <= 0) return false
+	return keys === legacyKeys || hasDirectMessageBinding(record)
+}
+
+function hasDirectMessageBinding(record: Record<string, unknown>): record is Record<string, unknown> & {
+	actionType: string; targetSummary: string; content: string | null; bindingValue: string | null
+} {
+	return record.actionType === 'send_message' && typeof record.targetSummary === 'string' &&
+		record.targetSummary.length > 0 && record.targetSummary.length <= 512 &&
+		(record.content === null || (typeof record.content === 'string' && record.content.length > 0 && record.content.length <= 2_000)) &&
+		(typeof record.bindingValue === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(record.bindingValue))
 }
 
 function isTrustedApprovalSender(sender: chrome.runtime.MessageSender): boolean {

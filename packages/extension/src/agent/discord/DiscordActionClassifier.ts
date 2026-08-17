@@ -47,6 +47,7 @@ export function classifyDiscordAction(input: DiscordActionDescriptor): DiscordAc
 	const combined = `${action} ${target}`
 
 	if (SAFE_ACTIONS.has(action)) return 'safe'
+	if (action === 'send_discord_direct_message') return 'send_message'
 	if (action === 'press_key' && SAFE_NAVIGATION_KEYS.has(normalized(input.key))) return 'safe'
 	if (input.adapterRisk === 'irreversible' || input.adapterIntent === 'irreversible') {
 		return 'adapter_irreversible'
