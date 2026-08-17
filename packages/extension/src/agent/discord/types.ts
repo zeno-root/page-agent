@@ -43,7 +43,16 @@ export interface DiscordBrowserApi {
 		query(queryInfo: Record<string, unknown>): Promise<DiscordBrowserTab[]>
 		sendMessage(
 			tabId: number,
-			message: { type: 'DISCORD_DOM_OBSERVE' } | { type: 'DISCORD_SESSIONS_SCAN_V1'; generation: number }
+			message:
+				| { type: 'DISCORD_DOM_OBSERVE' }
+				| { type: 'DISCORD_SESSIONS_SCAN_V1'; generation: number }
+				| {
+						type: 'DISCORD_CONVERSATION_READ_V1'
+						targetRef: string
+						generation: number
+						limit: 20
+						maxChars: 8000
+				  }
 		): Promise<unknown>
 	}
 }
@@ -91,7 +100,12 @@ export interface DiscordConversationSnapshot {
 	targetRef: string
 	conversationNonce: string
 	friend: { displayName: string; avatarUrl: string | null }
-	messages: Array<{ direction: 'incoming' | 'outgoing'; senderDisplayName: string; visibleTime: string | null; text: string }>
+	messages: Array<{
+		direction: 'incoming' | 'outgoing'
+		senderDisplayName: string
+		visibleTime: string | null
+		text: string
+	}>
 	totalChars: number
 	truncatedBy: 'none' | 'count' | 'chars'
 	observedAt: string

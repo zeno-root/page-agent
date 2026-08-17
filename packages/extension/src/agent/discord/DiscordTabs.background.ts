@@ -1,7 +1,9 @@
+import { isTrustedIndofunAigcOrigin } from '../pageBridgeAuth'
 import {
 	DISCORD_ADAPTER_VERSION,
 	type DiscordBrowserApi,
 	type DiscordBrowserTab,
+	type DiscordConversationSnapshot,
 	type DiscordDomObservation,
 	type DiscordObservedIdentity,
 	type DiscordRuntimeSender,
@@ -9,7 +11,6 @@ import {
 	type DiscordSessionSnapshot,
 	type DiscordTabScope,
 } from './types'
-import { isTrustedIndofunAigcOrigin } from '../pageBridgeAuth'
 
 const DISCORD_URL_PATTERNS = ['https://discord.com/*', 'https://*.discord.com/*']
 const TAB_SCAN_TIMEOUT_MS = 1_000
@@ -45,6 +46,18 @@ const SESSION_DIRECT_MESSAGE_KEYS = [
 	'visibleTime',
 ].sort()
 const SESSION_CHANNEL_KEYS = ['channelName', 'guildName', 'observedAt', 'type', 'unread'].sort()
+const CONVERSATION_SNAPSHOT_KEYS = [
+	'conversationNonce',
+	'friend',
+	'generation',
+	'messages',
+	'observedAt',
+	'targetRef',
+	'totalChars',
+	'truncatedBy',
+].sort()
+const CONVERSATION_FRIEND_KEYS = ['avatarUrl', 'displayName'].sort()
+const CONVERSATION_MESSAGE_KEYS = ['direction', 'senderDisplayName', 'text', 'visibleTime'].sort()
 
 export async function scanDiscordTabs(
 	browserApi: DiscordBrowserApi,
@@ -86,33 +99,53 @@ export function handleDiscordTabsScanMessage(
 	sendResponse: (response: unknown) => void,
 	browserApi: DiscordBrowserApi
 ): true | undefined {
-	if (!isScanMessage(message) && !isTargetSnapshotMessage(message) && !isSessionsScanMessage(message)) return
+	if (
+		!isScanMessage(message) &&
+		!isTargetSnapshotMessage(message) &&
+		!isSessionsScanMessage(message) &&
+		!isConversationReadMessage(message)
+	)
+		return
 	const senderHref = sender.tab?.url ?? sender.url
 	if (!senderHref || !isTrustedIndofunAigcOrigin(senderHref)) {
-		Promise.resolve().then(() =>
-			sendResponse({ success: false, error: 'DISCORD_TAB_SCAN_FAILED' })
-		)
+		Promise.resolve().then(() => sendResponse({ success: false, error: 'DISCORD_TAB_SCAN_FAILED' }))
 		return true
 	}
 
-	const operation = message.type === 'DISCORD_TABS_SCAN_V1'
-		? scanDiscordTabs(browserApi, message.tabScope).then((tabs) => ({ success: true, tabs }))
-		: message.type === 'DISCORD_SESSIONS_SCAN_V1'
-			? getDiscordSessionSnapshot(browserApi, message.tabId, message.generation).then((snapshot) => (
-				snapshot === 'invalid'
-					? { success: false, error: 'DISCORD_SESSION_INDEX_INVALID' }
-					: snapshot
-						? { success: true, snapshot }
-						: { success: false, error: 'DISCORD_TAB_NOT_FOUND' }
-			))
-			: getDiscordTabSnapshot(browserApi, message.tabId).then((snapshot) => (
-				snapshot
-					? { success: true, snapshot }
-					: { success: false, error: 'DISCORD_TAB_NOT_FOUND' }
-			))
-	operation
-		.then(sendResponse)
-		.catch(() => sendResponse({ success: false, error: 'DISCORD_TAB_SCAN_FAILED' }))
+	const operation =
+		message.type === 'DISCORD_TABS_SCAN_V1'
+			? scanDiscordTabs(browserApi, message.tabScope).then((tabs) => ({ success: true, tabs }))
+			: message.type === 'DISCORD_SESSIONS_SCAN_V1'
+				? getDiscordSessionSnapshot(browserApi, message.tabId, message.generation).then(
+						(snapshot) =>
+							snapshot === 'invalid'
+								? { success: false, error: 'DISCORD_SESSION_INDEX_INVALID' }
+								: snapshot
+									? { success: true, snapshot }
+									: { success: false, error: 'DISCORD_TAB_NOT_FOUND' }
+					)
+				: message.type === 'DISCORD_CONVERSATION_READ_V1'
+					? getDiscordConversationSnapshot(browserApi, message).then((snapshot) =>
+							typeof snapshot === 'string'
+								? { success: false, error: snapshot }
+								: { success: true, snapshot }
+						)
+					: getDiscordTabSnapshot(browserApi, message.tabId).then((snapshot) =>
+							snapshot
+								? { success: true, snapshot }
+								: { success: false, error: 'DISCORD_TAB_NOT_FOUND' }
+						)
+	operation.then(sendResponse).catch((error) =>
+		sendResponse({
+			success: false,
+			error:
+				message.type === 'DISCORD_CONVERSATION_READ_V1'
+					? error instanceof TabScanTimeoutError
+						? 'DISCORD_CONVERSATION_TIMEOUT'
+						: 'DISCORD_CONVERSATION_UNSUPPORTED'
+					: 'DISCORD_TAB_SCAN_FAILED',
+		})
+	)
 	return true
 }
 
@@ -134,6 +167,32 @@ async function getDiscordSessionSnapshot(
 	return isDiscordSessionSnapshot(snapshot, generation) ? snapshot : 'invalid'
 }
 
+async function getDiscordConversationSnapshot(
+	browserApi: DiscordBrowserApi,
+	request: { tabId: number; targetRef: string; generation: number; limit: 20; maxChars: 8000 }
+): Promise<DiscordConversationSnapshot | ConversationErrorCode> {
+	const queriedTabs = await browserApi.tabs.query({ url: DISCORD_URL_PATTERNS })
+	const tab = queriedTabs.find(
+		(candidate): candidate is DiscordBrowserTab & { id: number; windowId: number } =>
+			candidate.id === request.tabId && hasTabCoordinates(candidate) && isDiscordUrl(candidate.url)
+	)
+	if (!tab) return 'DISCORD_CONVERSATION_TARGET_STALE'
+	const response = await withTimeout(
+		browserApi.tabs.sendMessage(tab.id, {
+			type: 'DISCORD_CONVERSATION_READ_V1',
+			targetRef: request.targetRef,
+			generation: request.generation,
+			limit: 20,
+			maxChars: 8000,
+		}),
+		TAB_SCAN_TIMEOUT_MS
+	)
+	if (isConversationErrorResponse(response)) return response.errorCode
+	return isDiscordConversationSnapshot(response, request)
+		? response
+		: 'DISCORD_CONVERSATION_UNSUPPORTED'
+}
+
 async function observeTab(
 	browserApi: DiscordBrowserApi,
 	tab: DiscordBrowserTab & { id: number; windowId: number }
@@ -148,7 +207,10 @@ async function observeTab(
 		}
 		return { tabId: tab.id, windowId: tab.windowId, ...observation }
 	} catch (error) {
-		return fallbackObservation(tab, error instanceof TabScanTimeoutError ? 'timeout' : 'inaccessible')
+		return fallbackObservation(
+			tab,
+			error instanceof TabScanTimeoutError ? 'timeout' : 'inaccessible'
+		)
 	}
 }
 
@@ -272,6 +334,37 @@ function isSessionsScanMessage(
 	)
 }
 
+function isConversationReadMessage(
+	value: unknown
+): value is {
+	type: 'DISCORD_CONVERSATION_READ_V1'
+	tabId: number
+	targetRef: string
+	generation: number
+	limit: 20
+	maxChars: 8000
+} {
+	if (
+		!isRecord(value) ||
+		!sameKeys(
+			Object.keys(value),
+			['generation', 'limit', 'maxChars', 'tabId', 'targetRef', 'type'].sort()
+		)
+	)
+		return false
+	return (
+		value.type === 'DISCORD_CONVERSATION_READ_V1' &&
+		Number.isSafeInteger(value.tabId) &&
+		Number(value.tabId) > 0 &&
+		typeof value.targetRef === 'string' &&
+		/^dm_[A-Za-z0-9_-]{1,124}$/.test(value.targetRef) &&
+		Number.isSafeInteger(value.generation) &&
+		Number(value.generation) >= 0 &&
+		value.limit === 20 &&
+		value.maxChars === 8000
+	)
+}
+
 function hasTabCoordinates(tab: DiscordBrowserTab): tab is DiscordBrowserTab & {
 	id: number
 	windowId: number
@@ -325,18 +418,16 @@ function isSafeAvatarUrl(value: unknown): value is string | null {
 			url.hostname === 'cdn.discordapp.com' ||
 			url.hostname === 'media.discordapp.net' ||
 			/^images-ext-\d+\.discordapp\.net$/.test(url.hostname)
-		return (
-			url.protocol === 'https:' &&
-			allowedHost &&
-			url.username === '' &&
-			url.password === ''
-		)
+		return url.protocol === 'https:' && allowedHost && url.username === '' && url.password === ''
 	} catch {
 		return false
 	}
 }
 
-function isDiscordSessionSnapshot(value: unknown, generation: number): value is DiscordSessionSnapshot {
+function isDiscordSessionSnapshot(
+	value: unknown,
+	generation: number
+): value is DiscordSessionSnapshot {
 	if (!isRecord(value) || !sameKeys(Object.keys(value), SESSION_SNAPSHOT_KEYS)) return false
 	return (
 		value.generation === generation &&
@@ -386,13 +477,83 @@ function isSessionChannel(value: unknown): boolean {
 	)
 }
 
+type ConversationErrorCode =
+	| 'DISCORD_CONVERSATION_TARGET_STALE'
+	| 'DISCORD_CONVERSATION_ACCOUNT_CHANGED'
+	| 'DISCORD_CONVERSATION_NOT_DM'
+	| 'DISCORD_CONVERSATION_UNSUPPORTED'
+
+function isConversationErrorResponse(
+	value: unknown
+): value is { errorCode: ConversationErrorCode } {
+	return (
+		isRecord(value) &&
+		sameKeys(Object.keys(value), ['errorCode']) &&
+		[
+			'DISCORD_CONVERSATION_TARGET_STALE',
+			'DISCORD_CONVERSATION_ACCOUNT_CHANGED',
+			'DISCORD_CONVERSATION_NOT_DM',
+			'DISCORD_CONVERSATION_UNSUPPORTED',
+		].includes(String(value.errorCode))
+	)
+}
+
+function isDiscordConversationSnapshot(
+	value: unknown,
+	request: { targetRef: string; generation: number }
+): value is DiscordConversationSnapshot {
+	if (!isRecord(value) || !sameKeys(Object.keys(value), CONVERSATION_SNAPSHOT_KEYS)) return false
+	if (
+		value.generation !== request.generation ||
+		value.targetRef !== request.targetRef ||
+		!isRequiredSessionText(value.conversationNonce, 128) ||
+		!isConversationFriend(value.friend) ||
+		!Array.isArray(value.messages) ||
+		value.messages.length > 20 ||
+		!value.messages.every(isConversationMessage) ||
+		!Number.isSafeInteger(value.totalChars) ||
+		Number(value.totalChars) < 0 ||
+		Number(value.totalChars) > 8000 ||
+		!['none', 'count', 'chars'].includes(String(value.truncatedBy)) ||
+		!isIsoTimestamp(value.observedAt)
+	)
+		return false
+	return (
+		value.totalChars === value.messages.reduce((total, message) => total + message.text.length, 0)
+	)
+}
+
+function isConversationFriend(value: unknown): boolean {
+	return (
+		isRecord(value) &&
+		sameKeys(Object.keys(value), CONVERSATION_FRIEND_KEYS) &&
+		isRequiredSessionText(value.displayName, 128) &&
+		isSafeAvatarUrl(value.avatarUrl)
+	)
+}
+
+function isConversationMessage(value: unknown): boolean {
+	return (
+		isRecord(value) &&
+		sameKeys(Object.keys(value), CONVERSATION_MESSAGE_KEYS) &&
+		(value.direction === 'incoming' || value.direction === 'outgoing') &&
+		isRequiredSessionText(value.senderDisplayName, 128) &&
+		isSessionText(value.visibleTime, 128) &&
+		isRequiredSessionText(value.text, 8000)
+	)
+}
+
 function isSessionText(value: unknown, maxLength = 128): value is string | null {
 	return value === null || isRequiredSessionText(value, maxLength)
 }
 
 function isRequiredSessionText(value: unknown, maxLength: number): value is string {
-	return typeof value === 'string' && value.length > 0 && value.length <= maxLength &&
+	return (
+		typeof value === 'string' &&
+		value.length > 0 &&
+		value.length <= maxLength &&
 		!/[\u0000-\u001f\u007f-\u009f]/.test(value)
+	)
 }
 
 function sameKeys(actual: string[], expected: string[]): boolean {

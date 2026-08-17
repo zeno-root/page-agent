@@ -45,7 +45,13 @@ const readyObservation: DiscordDomObservation = {
 	username: 'alice.user',
 }
 
-function browserApi({ tabs, sendMessage }: { tabs: Array<Record<string, unknown>>; sendMessage?: ReturnType<typeof vi.fn> }) {
+function browserApi({
+	tabs,
+	sendMessage,
+}: {
+	tabs: Array<Record<string, unknown>>
+	sendMessage?: ReturnType<typeof vi.fn>
+}) {
 	const query = vi.fn(async (queryInfo: Record<string, unknown>) => {
 		if (queryInfo.active) return tabs.filter((tab) => tab.active)
 		return tabs
@@ -93,8 +99,9 @@ describe('scanDiscordTabs', () => {
 
 	it('scans Discord tabs across all windows concurrently and returns the exact whitelist', async () => {
 		const resolveByTab = new Map<number, (value: typeof readyObservation) => void>()
-		const sendMessage = vi.fn((tabId: number) =>
-			new Promise<typeof readyObservation>((resolve) => resolveByTab.set(tabId, resolve))
+		const sendMessage = vi.fn(
+			(tabId: number) =>
+				new Promise<typeof readyObservation>((resolve) => resolveByTab.set(tabId, resolve))
 		)
 		const api = browserApi({
 			tabs: [
@@ -301,80 +308,208 @@ describe('Discord scan message contract', () => {
 		})
 		const response = vi.fn()
 
-		expect(handleDiscordTabsScanMessage(
-			{ type: 'DISCORD_TARGET_SNAPSHOT_V1', tabId: 42 },
-			{ tab: { url: 'https://indofun.ai/page-agent' } },
-			response,
-			api
-		)).toBe(true)
-		await vi.waitFor(() => expect(response).toHaveBeenCalledWith({
-			success: true,
-			snapshot: expect.objectContaining({ tabId: 42, origin: 'https://discord.com' }),
-		}))
+		expect(
+			handleDiscordTabsScanMessage(
+				{ type: 'DISCORD_TARGET_SNAPSHOT_V1', tabId: 42 },
+				{ tab: { url: 'https://indofun.ai/page-agent' } },
+				response,
+				api
+			)
+		).toBe(true)
+		await vi.waitFor(() =>
+			expect(response).toHaveBeenCalledWith({
+				success: true,
+				snapshot: expect.objectContaining({ tabId: 42, origin: 'https://discord.com' }),
+			})
+		)
 	})
 
 	it('routes a session index request only to the verified Discord tab for a trusted AIGC sender', async () => {
 		const sessionSnapshot = {
 			generation: 4,
 			accountSummary: { username: 'visible.user', displayName: 'Visible User', avatarUrl: null },
-			directMessages: [{
-				targetRef: 'dm_opaque', displayName: 'Alpha', avatarUrl: null,
-				lastVisibleMessage: 'Visible DM preview', visibleTime: null, unread: true,
-			}],
-			channels: [{
-				guildName: 'Internal', channelName: 'general', type: 'text', unread: false,
-				observedAt: '2026-08-17T08:09:10.000Z',
-			}],
+			directMessages: [
+				{
+					targetRef: 'dm_opaque',
+					displayName: 'Alpha',
+					avatarUrl: null,
+					lastVisibleMessage: 'Visible DM preview',
+					visibleTime: null,
+					unread: true,
+				},
+			],
+			channels: [
+				{
+					guildName: 'Internal',
+					channelName: 'general',
+					type: 'text',
+					unread: false,
+					observedAt: '2026-08-17T08:09:10.000Z',
+				},
+			],
 			observedAt: '2026-08-17T08:09:10.000Z',
 			adapterVersion: 'discord-dom-v1',
 		}
 		const api = browserApi({
 			tabs: [{ id: 42, windowId: 7, url: 'https://discord.com/channels/1/2' }],
-			sendMessage: vi.fn(async (_tabId: number, message: { type: string }) => (
+			sendMessage: vi.fn(async (_tabId: number, message: { type: string }) =>
 				message.type === 'DISCORD_SESSIONS_SCAN_V1' ? sessionSnapshot : readyObservation
-			)),
+			),
 		})
 		const response = vi.fn()
 
-		expect(handleDiscordTabsScanMessage(
-			{ type: 'DISCORD_SESSIONS_SCAN_V1', tabId: 42, generation: 4 },
-			{ tab: { url: 'https://indofun.ai/page-agent' } },
-			response,
-			api
-		)).toBe(true)
-		await vi.waitFor(() => expect(response).toHaveBeenCalledWith({ success: true, snapshot: sessionSnapshot }))
-		expect(api.tabs.sendMessage).toHaveBeenCalledWith(
-			42,
-			{ type: 'DISCORD_SESSIONS_SCAN_V1', generation: 4 }
+		expect(
+			handleDiscordTabsScanMessage(
+				{ type: 'DISCORD_SESSIONS_SCAN_V1', tabId: 42, generation: 4 },
+				{ tab: { url: 'https://indofun.ai/page-agent' } },
+				response,
+				api
+			)
+		).toBe(true)
+		await vi.waitFor(() =>
+			expect(response).toHaveBeenCalledWith({ success: true, snapshot: sessionSnapshot })
 		)
+		expect(api.tabs.sendMessage).toHaveBeenCalledWith(42, {
+			type: 'DISCORD_SESSIONS_SCAN_V1',
+			generation: 4,
+		})
 
 		const missingResponse = vi.fn()
-		expect(handleDiscordTabsScanMessage(
-			{ type: 'DISCORD_SESSIONS_SCAN_V1', tabId: 99, generation: 4 },
-			{ tab: { url: 'https://indofun.ai/page-agent' } },
-			missingResponse,
-			api
-		)).toBe(true)
-		await vi.waitFor(() => expect(missingResponse).toHaveBeenCalledWith({
-			success: false,
-			error: 'DISCORD_TAB_NOT_FOUND',
-		}))
+		expect(
+			handleDiscordTabsScanMessage(
+				{ type: 'DISCORD_SESSIONS_SCAN_V1', tabId: 99, generation: 4 },
+				{ tab: { url: 'https://indofun.ai/page-agent' } },
+				missingResponse,
+				api
+			)
+		).toBe(true)
+		await vi.waitFor(() =>
+			expect(missingResponse).toHaveBeenCalledWith({
+				success: false,
+				error: 'DISCORD_TAB_NOT_FOUND',
+			})
+		)
 
 		const malformedApi = browserApi({
 			tabs: [{ id: 42, windowId: 7, url: 'https://discord.com/channels/1/2' }],
-			sendMessage: vi.fn(async () => ({ ...sessionSnapshot, message: 'channel message body sentinel' })),
+			sendMessage: vi.fn(async () => ({
+				...sessionSnapshot,
+				message: 'channel message body sentinel',
+			})),
 		})
 		const malformedResponse = vi.fn()
-		expect(handleDiscordTabsScanMessage(
-			{ type: 'DISCORD_SESSIONS_SCAN_V1', tabId: 42, generation: 4 },
-			{ tab: { url: 'https://indofun.ai/page-agent' } },
-			malformedResponse,
-			malformedApi
-		)).toBe(true)
-		await vi.waitFor(() => expect(malformedResponse).toHaveBeenCalledWith({
+		expect(
+			handleDiscordTabsScanMessage(
+				{ type: 'DISCORD_SESSIONS_SCAN_V1', tabId: 42, generation: 4 },
+				{ tab: { url: 'https://indofun.ai/page-agent' } },
+				malformedResponse,
+				malformedApi
+			)
+		).toBe(true)
+		await vi.waitFor(() =>
+			expect(malformedResponse).toHaveBeenCalledWith({
+				success: false,
+				error: 'DISCORD_SESSION_INDEX_INVALID',
+			})
+		)
+	})
+
+	it('routes an exact bounded conversation read only through the verified Discord tab', async () => {
+		const conversationSnapshot = {
+			generation: 4,
+			targetRef: 'dm_opaque',
+			conversationNonce: 'conversation_1',
+			friend: { displayName: 'Alpha', avatarUrl: null },
+			messages: [
+				{
+					direction: 'incoming',
+					senderDisplayName: 'Alpha',
+					visibleTime: '10:24',
+					text: 'Visible text only',
+				},
+			],
+			totalChars: 17,
+			truncatedBy: 'none',
+			observedAt: '2026-08-17T08:09:10.000Z',
+		}
+		const api = browserApi({
+			tabs: [{ id: 42, windowId: 7, url: 'https://discord.com/channels/@me/99' }],
+			sendMessage: vi.fn(async (_tabId: number, message: { type: string }) =>
+				message.type === 'DISCORD_CONVERSATION_READ_V1' ? conversationSnapshot : readyObservation
+			),
+		})
+		const response = vi.fn()
+		const request = {
+			type: 'DISCORD_CONVERSATION_READ_V1',
+			tabId: 42,
+			targetRef: 'dm_opaque',
+			generation: 4,
+			limit: 20,
+			maxChars: 8000,
+		}
+
+		expect(
+			handleDiscordTabsScanMessage(
+				request,
+				{ tab: { url: 'https://indofun.ai/page-agent' } },
+				response,
+				api
+			)
+		).toBe(true)
+		await vi.waitFor(() =>
+			expect(response).toHaveBeenCalledWith({
+				success: true,
+				snapshot: conversationSnapshot,
+			})
+		)
+		expect(api.tabs.sendMessage).toHaveBeenCalledWith(42, {
+			type: 'DISCORD_CONVERSATION_READ_V1',
+			targetRef: 'dm_opaque',
+			generation: 4,
+			limit: 20,
+			maxChars: 8000,
+		})
+
+		const invalidResponse = vi.fn()
+		expect(
+			handleDiscordTabsScanMessage(
+				{ ...request, authorization: 'must never cross this bridge' },
+				{ tab: { url: 'https://indofun.ai/page-agent' } },
+				invalidResponse,
+				api
+			)
+		).toBeUndefined()
+		expect(api.tabs.sendMessage).toHaveBeenCalledTimes(1)
+	})
+
+	it('returns the stable conversation timeout without exposing a rejected tab response', async () => {
+		vi.useFakeTimers()
+		const api = browserApi({
+			tabs: [{ id: 42, windowId: 7, url: 'https://discord.com/channels/@me/99' }],
+			sendMessage: vi.fn(() => new Promise(() => {})),
+		})
+		const response = vi.fn()
+
+		expect(
+			handleDiscordTabsScanMessage(
+				{
+					type: 'DISCORD_CONVERSATION_READ_V1',
+					tabId: 42,
+					targetRef: 'dm_opaque',
+					generation: 4,
+					limit: 20,
+					maxChars: 8000,
+				},
+				{ tab: { url: 'https://indofun.ai/page-agent' } },
+				response,
+				api
+			)
+		).toBe(true)
+		await vi.advanceTimersByTimeAsync(1_000)
+		expect(response).toHaveBeenCalledWith({
 			success: false,
-			error: 'DISCORD_SESSION_INDEX_INVALID',
-		}))
+			error: 'DISCORD_CONVERSATION_TIMEOUT',
+		})
 	})
 	it('responds asynchronously only to a V1 request from a trusted AIGC tab', async () => {
 		const api = browserApi({
@@ -391,7 +526,10 @@ describe('Discord scan message contract', () => {
 			)
 		).toBe(true)
 		await vi.waitFor(() => expect(response).toHaveBeenCalledOnce())
-		expect(response).toHaveBeenCalledWith({ success: true, tabs: [expect.objectContaining({ tabId: 71 })] })
+		expect(response).toHaveBeenCalledWith({
+			success: true,
+			tabs: [expect.objectContaining({ tabId: 71 })],
+		})
 		expect(
 			handleDiscordTabsScanMessage(
 				{ type: 'OTHER' },
@@ -420,7 +558,10 @@ describe('Discord scan message contract', () => {
 
 	it.each([
 		['untrusted Discord tab', { tab: { url: 'https://discord.com/channels/1/2' } }],
-		['untrusted top-level tab', { tab: { url: 'https://evil.example/' }, url: 'https://indofun.ai/' }],
+		[
+			'untrusted top-level tab',
+			{ tab: { url: 'https://evil.example/' }, url: 'https://indofun.ai/' },
+		],
 		['cleartext production tab', { tab: { url: 'http://indofun.ai/page-agent' } }],
 		['sender without a tab or URL', {}],
 	])('rejects %s without enumerating tabs', async (_name, sender) => {
@@ -449,7 +590,13 @@ describe('Discord privacy and permission guard', () => {
 	it('parses the manifest permission arrays and keeps sensitive browser capabilities absent', () => {
 		const configPath = path.resolve(__dirname, '../../../wxt.config.js')
 		const source = fs.readFileSync(configPath, 'utf8')
-		const sourceFile = ts.createSourceFile(configPath, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+		const sourceFile = ts.createSourceFile(
+			configPath,
+			source,
+			ts.ScriptTarget.Latest,
+			true,
+			ts.ScriptKind.JS
+		)
 		const manifestArrays = new Map<string, string[]>()
 
 		function visit(node: ts.Node) {
@@ -461,9 +608,7 @@ describe('Discord privacy and permission guard', () => {
 			) {
 				manifestArrays.set(
 					node.name.text,
-					node.initializer.elements
-						.filter(ts.isStringLiteral)
-						.map((element) => element.text)
+					node.initializer.elements.filter(ts.isStringLiteral).map((element) => element.text)
 				)
 			}
 			ts.forEachChild(node, visit)
@@ -484,10 +629,9 @@ describe('Discord privacy and permission guard', () => {
 	})
 
 	it('rejects Discord scanner source that reads credentials, storage, messages, or request headers', () => {
-		const productionFiles = [
-			'DiscordDomAdapter.ts',
-			'DiscordTabs.background.ts',
-		].map((name) => path.resolve(__dirname, name))
+		const productionFiles = ['DiscordDomAdapter.ts', 'DiscordTabs.background.ts'].map((name) =>
+			path.resolve(__dirname, name)
+		)
 		const forbidden = [
 			/\bdocument\s*(?:\.\s*cookie|\[\s*['"]cookie['"]\s*\])/i,
 			/\b(?:chrome|browser)\s*(?:\.\s*cookies|\[\s*['"]cookies['"]\s*\])/i,
@@ -500,7 +644,8 @@ describe('Discord privacy and permission guard', () => {
 
 		for (const file of productionFiles) {
 			const source = fs.readFileSync(file, 'utf8')
-			for (const pattern of forbidden) expect(source, `${path.basename(file)}: ${pattern}`).not.toMatch(pattern)
+			for (const pattern of forbidden)
+				expect(source, `${path.basename(file)}: ${pattern}`).not.toMatch(pattern)
 		}
 	})
 })

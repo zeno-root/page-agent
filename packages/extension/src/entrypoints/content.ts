@@ -4,6 +4,11 @@ import {
 	getContentRuntimeErrorMessage,
 	shouldStopContentPolling,
 } from '@/agent/contentRuntimeGuards'
+import { resolveActiveDiscordConfirmation } from '@/agent/discord/DiscordConfirmationGate'
+import {
+	isDiscordConversationReadMessage,
+	readDiscordConversation,
+} from '@/agent/discord/DiscordConversationReader'
 import { isTrustedDiscordLocation, observeDiscordDocument } from '@/agent/discord/DiscordDomAdapter'
 import {
 	createDiscordTargetRegistry,
@@ -16,10 +21,9 @@ import {
 	isDiscordBridgeAction,
 	isTrustedIndofunAigcOrigin,
 } from '@/agent/pageBridgeAuth'
-import { resolveActiveDiscordConfirmation } from '@/agent/discord/DiscordConfirmationGate'
 import {
-	createPlatformBridgeContentHandler,
 	type PlatformBridgeTaskInput,
+	createPlatformBridgeContentHandler,
 } from '@/agent/platformBridge.content'
 
 // import { DEMO_CONFIG } from '@/agent/constants'
@@ -103,20 +107,82 @@ function initializePlatformBridgeV2() {
 
 function initializeDiscordDomObserver() {
 	const targetRegistry = createDiscordTargetRegistry(() => crypto.randomUUID())
+	let indexedAccount: {
+		username: string | null
+		displayName: string | null
+		avatarUrl: string | null
+	} | null = null
 	chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 		if (message?.type === 'DISCORD_DOM_OBSERVE') {
 			sendResponse(observeDiscordDocument(document, window.location))
 			return
 		}
-		if (
-			!isDiscordSessionsScanMessage(message) ||
-			!isTrustedDiscordLocation(window.location)
-		) return
-		sendResponse(observeDiscordSessionIndex(document, {
-			generation: message.generation,
-			registry: targetRegistry,
-		}))
+		if (!isTrustedDiscordLocation(window.location)) return
+		if (isDiscordSessionsScanMessage(message)) {
+			const snapshot = observeDiscordSessionIndex(document, {
+				generation: message.generation,
+				registry: targetRegistry,
+			})
+			indexedAccount = snapshot.accountSummary
+			sendResponse(snapshot)
+			return
+		}
+		if (!isDiscordConversationReadMessage(message)) return
+		try {
+			if (!sameDiscordAccount(indexedAccount, observeDiscordDocument(document, window.location))) {
+				sendResponse({ errorCode: 'DISCORD_CONVERSATION_ACCOUNT_CHANGED' })
+				return
+			}
+			sendResponse(readDiscordConversation(document, { ...message, registry: targetRegistry }))
+		} catch (error) {
+			const errorCode =
+				typeof (error as { code?: unknown })?.code === 'string'
+					? (error as { code: string }).code
+					: 'DISCORD_CONVERSATION_UNSUPPORTED'
+			const stableErrorCode =
+				errorCode === 'DISCORD_CHANNEL_READ_FORBIDDEN'
+					? 'DISCORD_CONVERSATION_NOT_DM'
+					: errorCode
+			sendResponse({
+				errorCode: isConversationErrorCode(stableErrorCode)
+					? stableErrorCode
+					: 'DISCORD_CONVERSATION_UNSUPPORTED',
+			})
+		}
 	})
+}
+
+function sameDiscordAccount(
+	indexedAccount: {
+		username: string | null
+		displayName: string | null
+		avatarUrl: string | null
+	} | null,
+	observation: ReturnType<typeof observeDiscordDocument>
+): boolean {
+	return Boolean(
+		indexedAccount &&
+		observation.pageType === 'dm' &&
+		observation.loginState === 'logged-in' &&
+		indexedAccount.username === observation.username &&
+		indexedAccount.displayName === observation.displayName &&
+		indexedAccount.avatarUrl === observation.avatarUrl
+	)
+}
+
+function isConversationErrorCode(
+	value: string
+): value is
+	| 'DISCORD_CONVERSATION_TARGET_STALE'
+	| 'DISCORD_CONVERSATION_ACCOUNT_CHANGED'
+	| 'DISCORD_CONVERSATION_NOT_DM'
+	| 'DISCORD_CONVERSATION_UNSUPPORTED' {
+	return [
+		'DISCORD_CONVERSATION_TARGET_STALE',
+		'DISCORD_CONVERSATION_ACCOUNT_CHANGED',
+		'DISCORD_CONVERSATION_NOT_DM',
+		'DISCORD_CONVERSATION_UNSUPPORTED',
+	].includes(value)
 }
 
 function initializePlatformAppearanceObserver() {
@@ -199,7 +265,8 @@ function initializeDiscordPageBridge() {
 			const authorization = resolveActiveDiscordConfirmation(input)
 			if (authorization) {
 				const response = await chrome.runtime.sendMessage({
-					type: 'DISCORD_CONFIRMATION_APPROVED_V1', ...authorization,
+					type: 'DISCORD_CONFIRMATION_APPROVED_V1',
+					...authorization,
 				})
 				if (response?.success !== true) throw new Error('PAGE_AGENT_CONFIRMATION_EXPIRED')
 			}
@@ -229,12 +296,15 @@ async function exposeAgentToPage() {
 	let activeRequestId: number | null = null
 	window.addEventListener('page-agent-discord-confirmation-required', ((event: CustomEvent) => {
 		if (activeRequestId === null) return
-		window.postMessage({
-			channel: 'PAGE_AGENT_EXT_RESPONSE',
-			id: activeRequestId,
-			action: 'activity_event',
-			payload: { type: 'discord_confirmation_required', confirmation: event.detail },
-		}, targetOrigin)
+		window.postMessage(
+			{
+				channel: 'PAGE_AGENT_EXT_RESPONSE',
+				id: activeRequestId,
+				action: 'activity_event',
+				payload: { type: 'discord_confirmation_required', confirmation: event.detail },
+			},
+			targetOrigin
+		)
 	}) as EventListener)
 
 	window.addEventListener('message', async (e) => {
