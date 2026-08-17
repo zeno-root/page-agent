@@ -49,3 +49,52 @@ export interface DiscordRuntimeSender {
 	tab?: { url?: string }
 	url?: string
 }
+
+export interface DiscordSessionSnapshot {
+	generation: number
+	accountSummary: { username: string | null; displayName: string | null; avatarUrl: string | null }
+	directMessages: DiscordDirectMessageSummary[]
+	channels: DiscordChannelSummary[]
+	observedAt: string
+	adapterVersion: string
+}
+
+export interface DiscordDirectMessageSummary {
+	targetRef: string
+	displayName: string
+	avatarUrl: string | null
+	lastVisibleMessage: string | null
+	visibleTime: string | null
+	unread: boolean
+}
+
+export interface DiscordChannelSummary {
+	guildName: string
+	channelName: string
+	type: 'text' | 'voice' | 'announcement' | 'unknown'
+	unread: boolean
+	observedAt: string
+}
+
+export interface DiscordTargetRegistry {
+	generation: number
+	resolve(targetRef: string): Element | null
+	register(element: Element): string
+	clear(nextGeneration: number): void
+}
+
+export interface DiscordConversationSnapshot {
+	generation: number
+	targetRef: string
+	conversationNonce: string
+	friend: { displayName: string; avatarUrl: string | null }
+	messages: Array<{ direction: 'incoming' | 'outgoing'; senderDisplayName: string; visibleTime: string | null; text: string }>
+	totalChars: number
+	truncatedBy: 'none' | 'count' | 'chars'
+	observedAt: string
+}
+
+export type DiscordSendResult =
+	| { status: 'sent'; observedAt: string }
+	| { status: 'failed'; errorCode: string }
+	| { status: 'unknown'; errorCode: 'DISCORD_SEND_RESULT_UNKNOWN' }
