@@ -48,6 +48,14 @@ export const DISCORD_SELECTORS = Object.freeze({
 	] satisfies SelectorGroup,
 })
 
+export const DISCORD_SESSION_SELECTORS = Object.freeze({
+	directMessageRows: ['[data-list-item-id^="private-channels___"]'] satisfies SelectorGroup,
+	channelRows: ['[data-list-item-id^="channels___"]'] satisfies SelectorGroup,
+	rowLabel: ['[class*="name_"]', '[class*="title_"]'] satisfies SelectorGroup,
+	directMessagePreview: ['[class*="subtext_"]'] satisfies SelectorGroup,
+	visibleTime: ['time', '[class*="time_"]'] satisfies SelectorGroup,
+})
+
 const PAGE_SUMMARIES: Record<DiscordPageType, DiscordSafePath> = {
 	channel: '/app/channel',
 	dm: '/app/direct-message',
@@ -127,7 +135,7 @@ function classifyPage(
 	return 'unknown'
 }
 
-function findVisible(root: ParentNode, selectors: SelectorGroup): Element | null {
+export function findVisibleDiscordElement(root: ParentNode, selectors: SelectorGroup): Element | null {
 	for (const selector of selectors) {
 		for (const candidate of root.querySelectorAll(selector)) {
 			if (isVisible(candidate)) return candidate
@@ -136,7 +144,8 @@ function findVisible(root: ParentNode, selectors: SelectorGroup): Element | null
 	return null
 }
 
-function isVisible(element: Element): boolean {
+export function isVisibleDiscordElement(element: Element): boolean {
+	if (!element.ownerDocument.documentElement.contains(element)) return false
 	if (element.closest('[hidden], [aria-hidden="true"], [inert]')) return false
 	const view = element.ownerDocument.defaultView
 	if (!view) return true
@@ -147,11 +156,23 @@ function isVisible(element: Element): boolean {
 	return true
 }
 
+function findVisible(root: ParentNode, selectors: SelectorGroup): Element | null {
+	return findVisibleDiscordElement(root, selectors)
+}
+
+function isVisible(element: Element): boolean {
+	return isVisibleDiscordElement(element)
+}
+
 function textFrom(root: ParentNode, selectors: SelectorGroup): string | null {
+	return textFromDiscordElement(root, selectors)
+}
+
+export function textFromDiscordElement(root: ParentNode, selectors: SelectorGroup, limit = 128): string | null {
 	const element = findVisible(root, selectors)
 	if (!element) return null
 	const value = visibleText(element).replace(/\s+/g, ' ').trim()
-	return value ? value.slice(0, 128) : null
+	return value ? value.slice(0, limit) : null
 }
 
 function visibleText(root: Element): string {
@@ -165,7 +186,7 @@ function visibleText(root: Element): string {
 	return parts.join('')
 }
 
-function safeAvatarUrl(element: Element | null): string | null {
+export function safeDiscordAvatarUrl(element: Element | null): string | null {
 	if (!element) return null
 	const view = element.ownerDocument.defaultView
 	if (!view || !(element instanceof view.HTMLImageElement)) return null
@@ -181,6 +202,10 @@ function safeAvatarUrl(element: Element | null): string | null {
 	}
 }
 
+function safeAvatarUrl(element: Element | null): string | null {
+	return safeDiscordAvatarUrl(element)
+}
+
 function safeDiscordOrigin(location: Location): string {
 	try {
 		const url = new URL(location.href)
@@ -189,6 +214,10 @@ function safeDiscordOrigin(location: Location): string {
 	} catch {
 		return ''
 	}
+}
+
+export function isTrustedDiscordLocation(location: Location): boolean {
+	return safeDiscordOrigin(location) !== ''
 }
 
 function unknownObservation(origin: string): DiscordDomObservation {

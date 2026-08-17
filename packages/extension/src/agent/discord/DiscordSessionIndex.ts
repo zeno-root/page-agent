@@ -1,0 +1,132 @@
+import {
+	DISCORD_SELECTORS,
+	DISCORD_SESSION_SELECTORS,
+	findVisibleDiscordElement,
+	isVisibleDiscordElement,
+	safeDiscordAvatarUrl,
+	textFromDiscordElement,
+} from './DiscordDomAdapter'
+import {
+	DISCORD_ADAPTER_VERSION,
+	type DiscordChannelSummary,
+	type DiscordDirectMessageSummary,
+	type DiscordSessionSnapshot,
+	type DiscordTargetRegistry,
+} from './types'
+
+const MAX_DISPLAY_LABEL_LENGTH = 128
+const MAX_DM_PREVIEW_LENGTH = 256
+
+export function createDiscordTargetRegistry(createRef: () => string): DiscordTargetRegistry {
+	let targets = new Map<string, Element>()
+	return {
+		generation: -1,
+		resolve(targetRef) {
+			const target = targets.get(targetRef) ?? null
+			return target && isVisibleDiscordElement(target) ? target : null
+		},
+		register(element) {
+			if (!isVisibleDiscordElement(element)) throw new Error('DISCORD_TARGET_NOT_VISIBLE')
+			const ref = `dm_${createOpaqueSuffix(createRef)}`
+			targets.set(ref, element)
+			return ref
+		},
+		clear(nextGeneration) {
+			targets = new Map()
+			this.generation = nextGeneration
+		},
+	}
+}
+
+export function observeDiscordSessionIndex(
+	document: Document,
+	options: { generation: number; createRef: () => string; registry: DiscordTargetRegistry }
+): DiscordSessionSnapshot {
+	if (options.registry.generation !== options.generation) options.registry.clear(options.generation)
+
+	const identityPanel = findVisibleDiscordElement(document, DISCORD_SELECTORS.identityPanel)
+	const accountSummary = {
+		username: identityPanel
+			? textFromDiscordElement(identityPanel, DISCORD_SELECTORS.username, MAX_DISPLAY_LABEL_LENGTH)
+			: null,
+		displayName: identityPanel
+			? textFromDiscordElement(identityPanel, DISCORD_SELECTORS.displayName, MAX_DISPLAY_LABEL_LENGTH)
+			: null,
+		avatarUrl: identityPanel
+			? safeDiscordAvatarUrl(findVisibleDiscordElement(identityPanel, DISCORD_SELECTORS.avatar))
+			: null,
+	}
+	const observedAt = new Date().toISOString()
+	const guildName = textFromDiscordElement(document, DISCORD_SELECTORS.guildName, MAX_DISPLAY_LABEL_LENGTH) ?? ''
+
+	return {
+		generation: options.generation,
+		accountSummary,
+		directMessages: collectDirectMessages(document, options.registry),
+		channels: collectChannels(document, guildName, observedAt),
+		observedAt,
+		adapterVersion: DISCORD_ADAPTER_VERSION,
+	}
+}
+
+function collectDirectMessages(document: Document, registry: DiscordTargetRegistry): DiscordDirectMessageSummary[] {
+	const rows = collectVisibleRows(document, DISCORD_SESSION_SELECTORS.directMessageRows)
+	return rows.flatMap((row) => {
+		const displayName = textFromDiscordElement(row, DISCORD_SESSION_SELECTORS.rowLabel, MAX_DISPLAY_LABEL_LENGTH)
+		if (!displayName || !isVisibleDiscordElement(row)) return []
+		return [{
+			targetRef: registry.register(row),
+			displayName,
+			avatarUrl: safeDiscordAvatarUrl(findVisibleDiscordElement(row, DISCORD_SELECTORS.avatar)),
+			lastVisibleMessage: textFromDiscordElement(
+				row,
+				DISCORD_SESSION_SELECTORS.directMessagePreview,
+				MAX_DM_PREVIEW_LENGTH
+			),
+			visibleTime: textFromDiscordElement(row, DISCORD_SESSION_SELECTORS.visibleTime, MAX_DISPLAY_LABEL_LENGTH),
+			unread: hasUnreadState(row),
+		}]
+	})
+}
+
+function collectChannels(document: Document, guildName: string, observedAt: string): DiscordChannelSummary[] {
+	if (!guildName) return []
+	const rows = collectVisibleRows(document, DISCORD_SESSION_SELECTORS.channelRows)
+	return rows.flatMap((row) => {
+		const channelName = textFromDiscordElement(row, DISCORD_SESSION_SELECTORS.rowLabel, MAX_DISPLAY_LABEL_LENGTH)
+		if (!channelName) return []
+		return [{
+			guildName,
+			channelName,
+			type: channelType(row),
+			unread: hasUnreadState(row),
+			observedAt,
+		}]
+	})
+}
+
+function collectVisibleRows(document: Document, selectors: ReadonlyArray<string>): Element[] {
+	const rows = new Set<Element>()
+	for (const selector of selectors) {
+		for (const row of document.querySelectorAll(selector)) {
+			if (isVisibleDiscordElement(row)) rows.add(row)
+		}
+	}
+	return [...rows]
+}
+
+function hasUnreadState(row: Element): boolean {
+	return /(?:^|\s)modeUnread(?:_|\s|$)/.test(row.className) || row.getAttribute('aria-label')?.includes('unread') === true
+}
+
+function channelType(row: Element): DiscordChannelSummary['type'] {
+	const value = row.getAttribute('data-channel-type')
+	if (value === 'text' || value === 'voice' || value === 'announcement') return value
+	return 'unknown'
+}
+
+function createOpaqueSuffix(createRef: () => string): string {
+	const suffix = createRef()
+	if (!/^[A-Za-z0-9_-]{1,124}$/.test(suffix)) throw new Error('DISCORD_TARGET_REF_INVALID')
+	return suffix
+}

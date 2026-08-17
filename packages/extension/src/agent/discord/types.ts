@@ -41,7 +41,10 @@ export interface DiscordBrowserTab {
 export interface DiscordBrowserApi {
 	tabs: {
 		query(queryInfo: Record<string, unknown>): Promise<DiscordBrowserTab[]>
-		sendMessage(tabId: number, message: { type: 'DISCORD_DOM_OBSERVE' }): Promise<unknown>
+		sendMessage(
+			tabId: number,
+			message: { type: 'DISCORD_DOM_OBSERVE' } | { type: 'DISCORD_SESSIONS_SCAN_V1'; generation: number }
+		): Promise<unknown>
 	}
 }
 

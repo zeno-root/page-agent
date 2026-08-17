@@ -1,0 +1,155 @@
+import { Window } from 'happy-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import {
+	createDiscordTargetRegistry,
+	observeDiscordSessionIndex,
+} from './DiscordSessionIndex'
+
+function discordDocument(body: string) {
+	const window = new Window({ url: 'https://discord.com/channels/123/456' })
+	window.document.body.innerHTML = body
+	return window
+}
+
+function createRefFactory() {
+	let next = 0
+	return () => `opaque_${++next}`
+}
+
+function sessionFixture() {
+	return discordDocument(`
+		<section class="panels_v1">
+			<img class="avatar_v1" src="https://cdn.discordapp.com/avatars/1/me.png">
+			<span class="displayName_v1">Visible Account</span>
+			<span class="username_v1">visible.account</span>
+		</section>
+		<aside class="sidebar_v1">
+			<div class="guildName_v1">Internal</div>
+			<div data-list-item-id="private-channels___alpha" class="channel_v1 modeUnread_v1">
+				<img class="avatar_v1" src="https://cdn.discordapp.com/avatars/2/alpha.png">
+				<span class="name_v1">Alpha</span>
+				<span class="subtext_v1">Latest visible DM</span>
+				<time class="time_v1">10:24</time>
+				<a href="https://discord.com/channels/@me/999999999">raw href sentinel</a>
+			</div>
+			<div data-list-item-id="private-channels___hidden" class="channel_v1" hidden>
+				<span class="name_v1">hidden DM sentinel</span>
+			</div>
+			<div data-list-item-id="channels___general" data-channel-type="text" class="channel_v1 modeUnread_v1">
+				<span class="name_v1">general</span>
+				<span class="subtext_v1">channel message body sentinel</span>
+				<a href="https://discord.com/channels/123/456">channel raw href sentinel</a>
+			</div>
+			<div data-list-item-id="channels___voice" data-channel-type="voice" class="channel_v1">
+				<span class="name_v1">Daily standup</span>
+			</div>
+		</aside>
+	`)
+}
+
+describe('observeDiscordSessionIndex', () => {
+	beforeEach(() => {
+		vi.useFakeTimers()
+		vi.setSystemTime(new Date('2026-08-17T08:09:10.000Z'))
+	})
+
+	afterEach(() => {
+		vi.useRealTimers()
+	})
+
+	it('indexes only visible DM metadata and channel navigation without channel previews or hrefs', () => {
+		const window = sessionFixture()
+		const createRef = createRefFactory()
+		const registry = createDiscordTargetRegistry(createRef)
+
+		const snapshot = observeDiscordSessionIndex(window.document as unknown as Document, {
+			generation: 4,
+			createRef,
+			registry,
+		})
+
+		expect(snapshot).toMatchObject({
+			generation: 4,
+			accountSummary: {
+				username: 'visible.account',
+				displayName: 'Visible Account',
+				avatarUrl: 'https://cdn.discordapp.com/avatars/1/me.png',
+			},
+			observedAt: '2026-08-17T08:09:10.000Z',
+		})
+		expect(snapshot.directMessages).toEqual([
+			expect.objectContaining({
+				targetRef: 'dm_opaque_1',
+				displayName: 'Alpha',
+				lastVisibleMessage: 'Latest visible DM',
+				visibleTime: '10:24',
+				unread: true,
+			}),
+		])
+		expect(snapshot.directMessages[0]?.targetRef).toMatch(/^dm_[A-Za-z0-9_-]+$/)
+		expect(snapshot.channels).toEqual([
+			{
+				guildName: 'Internal',
+				channelName: 'general',
+				type: 'text',
+				unread: true,
+				observedAt: '2026-08-17T08:09:10.000Z',
+			},
+			{
+				guildName: 'Internal',
+				channelName: 'Daily standup',
+				type: 'voice',
+				unread: false,
+				observedAt: '2026-08-17T08:09:10.000Z',
+			},
+		])
+		const serialized = JSON.stringify(snapshot)
+		expect(serialized).not.toContain('hidden DM sentinel')
+		expect(serialized).not.toContain('channel message body sentinel')
+		expect(serialized).not.toContain('raw href sentinel')
+		expect(serialized).not.toContain('/channels/')
+	})
+
+	it('bounds labels and DM previews before returning them across the extension boundary', () => {
+		const longName = 'N'.repeat(160)
+		const longPreview = 'P'.repeat(300)
+		const window = discordDocument(`
+			<section class="panels_v1"><span class="displayName_v1">${longName}</span></section>
+			<div data-list-item-id="private-channels___alpha" class="channel_v1">
+				<span class="name_v1">${longName}</span>
+				<span class="subtext_v1">${longPreview}</span>
+			</div>
+		`)
+		const createRef = createRefFactory()
+
+		const snapshot = observeDiscordSessionIndex(window.document as unknown as Document, {
+			generation: 7,
+			createRef,
+			registry: createDiscordTargetRegistry(createRef),
+		})
+
+		expect(snapshot.accountSummary.displayName).toHaveLength(128)
+		expect(snapshot.directMessages[0]?.displayName).toHaveLength(128)
+		expect(snapshot.directMessages[0]?.lastVisibleMessage).toHaveLength(256)
+	})
+
+	it('clears prior opaque targets when generation changes and rejects rows removed from the document', () => {
+		const window = sessionFixture()
+		const createRef = createRefFactory()
+		const registry = createDiscordTargetRegistry(createRef)
+		const document = window.document as unknown as Document
+		const first = observeDiscordSessionIndex(document, { generation: 1, createRef, registry })
+		const firstRef = first.directMessages[0]?.targetRef
+		expect(firstRef).toBe('dm_opaque_1')
+		expect(registry.resolve(firstRef!)).not.toBeNull()
+
+		const detached = document.querySelector('[data-list-item-id="private-channels___alpha"]')!
+		detached.remove()
+		const second = observeDiscordSessionIndex(document, { generation: 2, createRef, registry })
+
+		expect(registry.generation).toBe(2)
+		expect(registry.resolve(firstRef!)).toBeNull()
+		expect(second.directMessages).toEqual([])
+	})
+})

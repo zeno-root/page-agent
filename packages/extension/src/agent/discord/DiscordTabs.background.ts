@@ -6,6 +6,7 @@ import {
 	type DiscordObservedIdentity,
 	type DiscordRuntimeSender,
 	type DiscordScanStatus,
+	type DiscordSessionSnapshot,
 	type DiscordTabScope,
 } from './types'
 import { isTrustedIndofunAigcOrigin } from '../pageBridgeAuth'
@@ -26,6 +27,24 @@ const DOM_OBSERVATION_KEYS = [
 	'scanStatus',
 	'username',
 ].sort()
+const SESSION_SNAPSHOT_KEYS = [
+	'accountSummary',
+	'adapterVersion',
+	'channels',
+	'directMessages',
+	'generation',
+	'observedAt',
+].sort()
+const SESSION_ACCOUNT_KEYS = ['avatarUrl', 'displayName', 'username'].sort()
+const SESSION_DIRECT_MESSAGE_KEYS = [
+	'avatarUrl',
+	'displayName',
+	'lastVisibleMessage',
+	'targetRef',
+	'unread',
+	'visibleTime',
+].sort()
+const SESSION_CHANNEL_KEYS = ['channelName', 'guildName', 'observedAt', 'type', 'unread'].sort()
 
 export async function scanDiscordTabs(
 	browserApi: DiscordBrowserApi,
@@ -67,7 +86,7 @@ export function handleDiscordTabsScanMessage(
 	sendResponse: (response: unknown) => void,
 	browserApi: DiscordBrowserApi
 ): true | undefined {
-	if (!isScanMessage(message) && !isTargetSnapshotMessage(message)) return
+	if (!isScanMessage(message) && !isTargetSnapshotMessage(message) && !isSessionsScanMessage(message)) return
 	const senderHref = sender.tab?.url ?? sender.url
 	if (!senderHref || !isTrustedIndofunAigcOrigin(senderHref)) {
 		Promise.resolve().then(() =>
@@ -78,15 +97,41 @@ export function handleDiscordTabsScanMessage(
 
 	const operation = message.type === 'DISCORD_TABS_SCAN_V1'
 		? scanDiscordTabs(browserApi, message.tabScope).then((tabs) => ({ success: true, tabs }))
-		: getDiscordTabSnapshot(browserApi, message.tabId).then((snapshot) => (
-			snapshot
-				? { success: true, snapshot }
-				: { success: false, error: 'DISCORD_TAB_NOT_FOUND' }
-		))
+		: message.type === 'DISCORD_SESSIONS_SCAN_V1'
+			? getDiscordSessionSnapshot(browserApi, message.tabId, message.generation).then((snapshot) => (
+				snapshot === 'invalid'
+					? { success: false, error: 'DISCORD_SESSION_INDEX_INVALID' }
+					: snapshot
+						? { success: true, snapshot }
+						: { success: false, error: 'DISCORD_TAB_NOT_FOUND' }
+			))
+			: getDiscordTabSnapshot(browserApi, message.tabId).then((snapshot) => (
+				snapshot
+					? { success: true, snapshot }
+					: { success: false, error: 'DISCORD_TAB_NOT_FOUND' }
+			))
 	operation
 		.then(sendResponse)
 		.catch(() => sendResponse({ success: false, error: 'DISCORD_TAB_SCAN_FAILED' }))
 	return true
+}
+
+async function getDiscordSessionSnapshot(
+	browserApi: DiscordBrowserApi,
+	tabId: number,
+	generation: number
+): Promise<DiscordSessionSnapshot | 'invalid' | null> {
+	const queriedTabs = await browserApi.tabs.query({ url: DISCORD_URL_PATTERNS })
+	const tab = queriedTabs.find(
+		(candidate): candidate is DiscordBrowserTab & { id: number; windowId: number } =>
+			candidate.id === tabId && hasTabCoordinates(candidate) && isDiscordUrl(candidate.url)
+	)
+	if (!tab) return null
+	const snapshot = await withTimeout(
+		browserApi.tabs.sendMessage(tab.id, { type: 'DISCORD_SESSIONS_SCAN_V1', generation }),
+		TAB_SCAN_TIMEOUT_MS
+	)
+	return isDiscordSessionSnapshot(snapshot, generation) ? snapshot : 'invalid'
 }
 
 async function observeTab(
@@ -213,6 +258,20 @@ function isTargetSnapshotMessage(
 	)
 }
 
+function isSessionsScanMessage(
+	value: unknown
+): value is { type: 'DISCORD_SESSIONS_SCAN_V1'; tabId: number; generation: number } {
+	return (
+		isRecord(value) &&
+		Object.keys(value).sort().join('\n') === ['generation', 'tabId', 'type'].join('\n') &&
+		value.type === 'DISCORD_SESSIONS_SCAN_V1' &&
+		Number.isSafeInteger(value.tabId) &&
+		Number(value.tabId) > 0 &&
+		Number.isSafeInteger(value.generation) &&
+		Number(value.generation) >= 0
+	)
+}
+
 function hasTabCoordinates(tab: DiscordBrowserTab): tab is DiscordBrowserTab & {
 	id: number
 	windowId: number
@@ -275,6 +334,65 @@ function isSafeAvatarUrl(value: unknown): value is string | null {
 	} catch {
 		return false
 	}
+}
+
+function isDiscordSessionSnapshot(value: unknown, generation: number): value is DiscordSessionSnapshot {
+	if (!isRecord(value) || !sameKeys(Object.keys(value), SESSION_SNAPSHOT_KEYS)) return false
+	return (
+		value.generation === generation &&
+		isSessionAccountSummary(value.accountSummary) &&
+		Array.isArray(value.directMessages) &&
+		value.directMessages.every(isSessionDirectMessage) &&
+		Array.isArray(value.channels) &&
+		value.channels.every(isSessionChannel) &&
+		isIsoTimestamp(value.observedAt) &&
+		value.adapterVersion === DISCORD_ADAPTER_VERSION
+	)
+}
+
+function isSessionAccountSummary(value: unknown): boolean {
+	return (
+		isRecord(value) &&
+		sameKeys(Object.keys(value), SESSION_ACCOUNT_KEYS) &&
+		isSessionText(value.username) &&
+		isSessionText(value.displayName) &&
+		isSafeAvatarUrl(value.avatarUrl)
+	)
+}
+
+function isSessionDirectMessage(value: unknown): boolean {
+	return (
+		isRecord(value) &&
+		sameKeys(Object.keys(value), SESSION_DIRECT_MESSAGE_KEYS) &&
+		typeof value.targetRef === 'string' &&
+		/^dm_[A-Za-z0-9_-]{1,124}$/.test(value.targetRef) &&
+		isRequiredSessionText(value.displayName, 128) &&
+		isSafeAvatarUrl(value.avatarUrl) &&
+		isSessionText(value.lastVisibleMessage, 256) &&
+		isSessionText(value.visibleTime) &&
+		typeof value.unread === 'boolean'
+	)
+}
+
+function isSessionChannel(value: unknown): boolean {
+	return (
+		isRecord(value) &&
+		sameKeys(Object.keys(value), SESSION_CHANNEL_KEYS) &&
+		isRequiredSessionText(value.guildName, 128) &&
+		isRequiredSessionText(value.channelName, 128) &&
+		['text', 'voice', 'announcement', 'unknown'].includes(String(value.type)) &&
+		typeof value.unread === 'boolean' &&
+		isIsoTimestamp(value.observedAt)
+	)
+}
+
+function isSessionText(value: unknown, maxLength = 128): value is string | null {
+	return value === null || isRequiredSessionText(value, maxLength)
+}
+
+function isRequiredSessionText(value: unknown, maxLength: number): value is string {
+	return typeof value === 'string' && value.length > 0 && value.length <= maxLength &&
+		!/[\u0000-\u001f\u007f-\u009f]/.test(value)
 }
 
 function sameKeys(actual: string[], expected: string[]): boolean {

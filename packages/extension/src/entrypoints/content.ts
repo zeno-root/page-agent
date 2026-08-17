@@ -4,7 +4,11 @@ import {
 	getContentRuntimeErrorMessage,
 	shouldStopContentPolling,
 } from '@/agent/contentRuntimeGuards'
-import { observeDiscordDocument } from '@/agent/discord/DiscordDomAdapter'
+import { isTrustedDiscordLocation, observeDiscordDocument } from '@/agent/discord/DiscordDomAdapter'
+import {
+	createDiscordTargetRegistry,
+	observeDiscordSessionIndex,
+} from '@/agent/discord/DiscordSessionIndex'
 import {
 	authorizePageBridgeOrigin,
 	createDiscordBridgeContentMessageHandler,
@@ -97,9 +101,23 @@ function initializePlatformBridgeV2() {
 }
 
 function initializeDiscordDomObserver() {
+	const targetRegistry = createDiscordTargetRegistry(() => crypto.randomUUID())
 	chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-		if (message?.type !== 'DISCORD_DOM_OBSERVE') return
-		sendResponse(observeDiscordDocument(document, window.location))
+		if (message?.type === 'DISCORD_DOM_OBSERVE') {
+			sendResponse(observeDiscordDocument(document, window.location))
+			return
+		}
+		if (
+			message?.type !== 'DISCORD_SESSIONS_SCAN_V1' ||
+			!Number.isSafeInteger(message.generation) ||
+			message.generation < 0 ||
+			!isTrustedDiscordLocation(window.location)
+		) return
+		sendResponse(observeDiscordSessionIndex(document, {
+			generation: message.generation,
+			createRef: () => crypto.randomUUID(),
+			registry: targetRegistry,
+		}))
 	})
 }
 
