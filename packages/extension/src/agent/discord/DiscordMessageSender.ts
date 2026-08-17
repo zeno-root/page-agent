@@ -1,4 +1,5 @@
 import { isVisibleDiscordElement } from './DiscordDomAdapter'
+import { collectDiscordMessageRowDescendants, discordMessageRowId } from './DiscordConversationReader'
 import type { DiscordSendResult, DiscordTargetRegistry } from './types'
 
 const DEFAULT_OBSERVATION_TIMEOUT_MS = 1_000
@@ -243,6 +244,7 @@ function hasNewExactOutgoingMessage(
 		// A recycled/pre-existing row is ambiguous even if its text now happens to
 		// match; it cannot prove that this Enter produced a new outgoing message.
 		if (before.elements.has(row)) continue
+		if (!isVisibleDiscordElement(row)) continue
 		if (!isOutgoingRow(row)) continue
 		const stableId = stableMessageRowId(row)
 		if (stableId === null || before.stableIds.has(stableId) ||
@@ -263,15 +265,7 @@ function currentConversationContainer(document: Document, channelId: string): HT
 }
 
 function messageRows(container: HTMLElement): HTMLElement[] {
-	return [...container.children]
-		.map((row) => row as HTMLElement)
-		.filter((row) => isMessageRow(row))
-		.filter((row) => isVisibleDiscordElement(row))
-}
-
-function isMessageRow(row: HTMLElement): boolean {
-	return row.matches('[data-message-direction], [data-is-self], [data-message-id], [data-list-item-id^="chat-messages___"], [id^="chat-messages-"]') ||
-		row.querySelector('[class*="messageContent_"], [data-message-content]') !== null
+	return collectDiscordMessageRowDescendants(container) as HTMLElement[]
 }
 
 function isOutgoingRow(row: HTMLElement): boolean {
@@ -279,8 +273,7 @@ function isOutgoingRow(row: HTMLElement): boolean {
 }
 
 function stableMessageRowId(row: HTMLElement): string | null {
-	const raw = row.getAttribute('data-message-id') ?? row.getAttribute('data-list-item-id') ?? row.id
-	const decimal = /(?:^|___|-)(\d+)$/.exec(raw ?? '')?.[1]
+	const decimal = discordMessageRowId(row)
 	return decimal ? decimal.replace(/^0+/, '') || '0' : null
 }
 

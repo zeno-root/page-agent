@@ -31,7 +31,7 @@ function valid(overrides: Partial<Parameters<typeof sendDiscordDirectMessage>[0]
 		composer.textContent = ''
 		const outgoing = document.createElement('li')
 		outgoing.setAttribute('data-message-direction', 'outgoing')
-		outgoing.setAttribute('data-message-id', '100')
+		outgoing.setAttribute('data-list-item-id', 'chat-messages___100')
 		outgoing.innerHTML = '<div class="messageContent_v1">draft reply</div>'
 		document.querySelector('[data-list-id="chat-messages"]')!.append(outgoing)
 	})
@@ -107,7 +107,7 @@ describe('sendDiscordDirectMessage', () => {
 		}
 		const history = input.document.createElement('li')
 		history.setAttribute('data-message-direction', 'outgoing')
-		history.setAttribute('data-message-id', '99')
+		history.setAttribute('data-list-item-id', 'chat-messages___99')
 		history.innerHTML = '<div class="messageContent_v1">draft reply</div>'
 		input.document.querySelector('[data-list-id="chat-messages"]')!.append(history)
 		input.composer.addEventListener('keydown', () => {
@@ -123,6 +123,7 @@ describe('sendDiscordDirectMessage', () => {
 		const input = valid()
 		const baseline = input.document.createElement('li')
 		baseline.setAttribute('data-message-direction', 'outgoing')
+		baseline.setAttribute('data-list-item-id', 'chat-messages___missing')
 		baseline.innerHTML = '<div class="messageContent_v1">old body</div>'
 		input.document.querySelector('[data-list-id="chat-messages"]')!.append(baseline)
 		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
@@ -134,7 +135,7 @@ describe('sendDiscordDirectMessage', () => {
 		const input = valid()
 		const incoming = input.document.createElement('li')
 		incoming.setAttribute('data-message-direction', 'incoming')
-		incoming.setAttribute('data-message-id', '200')
+		incoming.setAttribute('data-list-item-id', 'chat-messages___200')
 		incoming.innerHTML = '<div class="messageContent_v1">incoming history</div>'
 		input.document.querySelector('[data-list-id="chat-messages"]')!.append(incoming)
 
@@ -147,11 +148,12 @@ describe('sendDiscordDirectMessage', () => {
 		const input = valid()
 		const incoming = input.document.createElement('li')
 		incoming.setAttribute('data-message-direction', 'incoming')
-		incoming.setAttribute('data-message-id', '200')
+		incoming.setAttribute('data-list-item-id', 'chat-messages___200')
 		incoming.innerHTML = '<div class="messageContent_v1">incoming history</div>'
 		input.document.querySelector('[data-list-id="chat-messages"]')!.append(incoming)
 		input.composer.addEventListener('keydown', () => {
-			input.document.querySelector('[data-message-id="100"]')?.setAttribute('data-message-id', '201')
+			input.document.querySelector('[data-list-item-id="chat-messages___100"]')
+				?.setAttribute('data-list-item-id', 'chat-messages___201')
 		})
 
 		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
@@ -159,11 +161,56 @@ describe('sendDiscordDirectMessage', () => {
 		})
 	})
 
+	it('includes hidden real message-row descendants in the global baseline maximum', async () => {
+		const input = valid()
+		const incoming = input.document.createElement('li')
+		incoming.setAttribute('data-list-item-id', 'chat-messages___200')
+		incoming.setAttribute('data-message-direction', 'incoming')
+		incoming.setAttribute('aria-hidden', 'true')
+		input.document.querySelector('[data-list-id="chat-messages"]')!.append(incoming)
+
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'unknown', errorCode: 'DISCORD_SEND_RESULT_UNKNOWN',
+		})
+	})
+
+	it('accepts a visible outgoing 201 after hidden incoming baseline row 200', async () => {
+		const input = valid()
+		const incoming = input.document.createElement('li')
+		incoming.setAttribute('data-list-item-id', 'chat-messages___200')
+		incoming.setAttribute('data-message-direction', 'incoming')
+		incoming.hidden = true
+		input.document.querySelector('[data-list-id="chat-messages"]')!.append(incoming)
+		input.composer.addEventListener('keydown', () => {
+			input.document.querySelector('[data-list-item-id="chat-messages___100"]')
+				?.setAttribute('data-list-item-id', 'chat-messages___201')
+		})
+
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'sent', observedAt: expect.any(String),
+		})
+	})
+
+	it('does not press Enter when a wrapped real historical row has no stable Discord id', async () => {
+		const input = valid()
+		let enterCount = 0
+		const wrapper = input.document.createElement('div')
+		wrapper.innerHTML = '<li data-list-item-id="chat-messages___missing" data-message-direction="incoming"></li>'
+		input.document.querySelector('[data-list-id="chat-messages"]')!.append(wrapper)
+		input.composer.addEventListener('keydown', () => { enterCount += 1 })
+
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'unknown', errorCode: 'DISCORD_SEND_RESULT_UNKNOWN',
+		})
+		expect(enterCount).toBe(0)
+	})
+
 	it('does not press Enter when a historical incoming row has no stable Discord id', async () => {
 		const input = valid()
 		let enterCount = 0
 		const incoming = input.document.createElement('li')
 		incoming.setAttribute('data-message-direction', 'incoming')
+		incoming.setAttribute('data-list-item-id', 'chat-messages___missing')
 		incoming.innerHTML = '<div class="messageContent_v1">incoming history</div>'
 		input.document.querySelector('[data-list-id="chat-messages"]')!.append(incoming)
 		input.composer.addEventListener('keydown', () => { enterCount += 1 })
@@ -212,9 +259,10 @@ describe('sendDiscordDirectMessage', () => {
 			input.composer.textContent = ''
 			const row = input.document.createElement('li')
 			row.setAttribute('data-message-direction', 'outgoing')
+			row.setAttribute('data-list-item-id', 'chat-messages___pending')
 			row.innerHTML = '<div class="messageContent_v1">draft reply</div>'
 			input.document.querySelector('[data-list-id="chat-messages"]')!.append(row)
-			queueMicrotask(() => row.setAttribute('data-message-id', '101'))
+			queueMicrotask(() => row.setAttribute('data-list-item-id', 'chat-messages___101'))
 		})
 		await expect(sendDiscordDirectMessage(input)).resolves.toMatchObject({ status: 'sent' })
 	})
@@ -233,7 +281,7 @@ describe('sendDiscordDirectMessage', () => {
 			}
 			input.composer.addEventListener('beforeinput', () => {
 				const row = input.document.createElement('li')
-				row.setAttribute('data-message-id', '100')
+				row.setAttribute('data-list-item-id', 'chat-messages___100')
 				row.innerHTML = '<div class="messageContent_v1">draft reply</div>'
 				input.document.querySelector('[data-list-id="chat-messages"]')!.append(row)
 				setTimeout(() => row.setAttribute('data-is-self', 'true'), 1)

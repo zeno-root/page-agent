@@ -34,7 +34,7 @@ function createHarness() {
 	composer.addEventListener('keydown', () => {
 		composer.textContent = ''
 		window.document.querySelector('[data-list-id="chat-messages"]')!.insertAdjacentHTML(
-			'beforeend', '<li data-message-id="100" data-message-direction="outgoing"><div class="messageContent_v1">exact body</div></li>'
+			'beforeend', '<li data-list-item-id="chat-messages___100" data-message-direction="outgoing"><div class="messageContent_v1">exact body</div></li>'
 		)
 	})
 	const contentMessages: unknown[] = []

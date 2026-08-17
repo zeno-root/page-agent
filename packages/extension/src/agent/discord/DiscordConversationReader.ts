@@ -24,6 +24,21 @@ const MESSAGE_SENDER_SELECTORS = [
 const MESSAGE_TIME_SELECTORS = ['time', '[class*="timestamp_"]']
 type TextRead = { overLimit: true; value: null } | { overLimit: false; value: string | null }
 
+export function collectDiscordMessageRowDescendants(
+	container: Element,
+	assertBeforeDeadline: () => void = () => {}
+): Element[] {
+	const rows = new Set<Element>()
+	for (const selector of MESSAGE_ROW_SELECTORS) {
+		assertBeforeDeadline()
+		for (const row of container.querySelectorAll(selector)) {
+			assertBeforeDeadline()
+			rows.add(row)
+		}
+	}
+	return [...rows]
+}
+
 export interface DiscordConversationReadInput {
 	generation: number
 	targetRef: string
@@ -182,19 +197,12 @@ function collectChronologicalMessageRows(
 		)
 	)
 	if (containers.length !== 1) throw conversationError('DISCORD_CONVERSATION_UNSUPPORTED')
-	const rows = new Set<Element>()
-	for (const selector of MESSAGE_ROW_SELECTORS) {
-		assertBeforeDeadline()
-		for (const row of containers[0]!.querySelectorAll(selector)) {
-			assertBeforeDeadline()
-			if (isVisibleDiscordElement(row)) rows.add(row)
-		}
-	}
-	const orderedRows = [...rows]
+	const orderedRows = collectDiscordMessageRowDescendants(containers[0]!, assertBeforeDeadline)
+		.filter((row) => (assertBeforeDeadline(), isVisibleDiscordElement(row)))
 	let previousMessageId = ''
 	for (const row of orderedRows) {
 		assertBeforeDeadline()
-		const messageId = messageOrderEvidence(row)
+		const messageId = discordMessageRowId(row)
 		if (!messageId || (previousMessageId && compareDecimalIds(messageId, previousMessageId) <= 0)) {
 			throw conversationError('DISCORD_CONVERSATION_UNSUPPORTED')
 		}
@@ -229,7 +237,7 @@ function chronologicalTimestamp(row: Element): number | null {
 	return Number.isFinite(parsed.getTime()) && parsed.toISOString() === value ? parsed.getTime() : null
 }
 
-function messageOrderEvidence(row: Element): string | null {
+export function discordMessageRowId(row: Element): string | null {
 	const id = row.getAttribute('data-list-item-id') ?? row.id
 	const match = /(?:chat-messages___|chat-messages-)(\d+)$/.exec(id)
 	return match?.[1] ?? null

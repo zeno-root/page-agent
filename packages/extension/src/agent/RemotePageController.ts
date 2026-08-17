@@ -451,7 +451,9 @@ function isDirectMessagePreparationResponse(value: unknown): value is { success:
 }
 
 function isDirectMessageSendResponse(value: unknown): value is { success: true; result: DiscordSendResult } {
-	if (!value || typeof value !== 'object' || (value as any).success !== true) return false
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+	if (Object.keys(value).sort().join('\n') !== ['result', 'success'].join('\n')) return false
+	if ((value as any).success !== true) return false
 	const result = (value as any).result
 	if (!result || typeof result !== 'object' || Array.isArray(result)) return false
 	const keys = Object.keys(result).sort().join('\n')

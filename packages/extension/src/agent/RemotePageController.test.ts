@@ -273,6 +273,22 @@ describe('RemotePageController Discord send result validation', () => {
 	it.each([
 		['missing response', undefined],
 		['malformed response', { success: true, result: null }],
+		['outer response with an extra own key', {
+			success: true,
+			result: { status: 'sent', observedAt: '2026-08-17T00:00:00.000Z' },
+			extra: true,
+		}],
+		['outer response with inherited success', Object.assign(Object.create({ success: true }), {
+			result: { status: 'sent', observedAt: '2026-08-17T00:00:00.000Z' },
+		})],
+		['outer response with success false', {
+			success: false,
+			result: { status: 'sent', observedAt: '2026-08-17T00:00:00.000Z' },
+		}],
+		['outer response with string success', {
+			success: 'true',
+			result: { status: 'sent', observedAt: '2026-08-17T00:00:00.000Z' },
+		}],
 		['non-canonical sent timestamp', { success: true, result: { status: 'sent', observedAt: 'not-an-iso-timestamp' } }],
 		['non-canonical unknown code', { success: true, result: { status: 'unknown', errorCode: 'WRONG' } }],
 		['non-whitelisted failed code', { success: true, result: { status: 'failed', errorCode: 'EVIL' } }],
