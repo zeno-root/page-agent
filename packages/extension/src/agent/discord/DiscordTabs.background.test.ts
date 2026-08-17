@@ -327,7 +327,7 @@ describe('Discord scan message contract', () => {
 	it('routes a session index request only to the verified Discord tab for a trusted AIGC sender', async () => {
 		const sessionSnapshot = {
 			generation: 4,
-			accountSummary: { username: 'visible.user', displayName: 'Visible User', avatarUrl: null },
+			accountSummary: { username: 'visible_user', displayName: 'Visible User', avatarUrl: null },
 			directMessages: [
 				{
 					targetRef: 'dm_opaque',
@@ -412,6 +412,37 @@ describe('Discord scan message contract', () => {
 				error: 'DISCORD_SESSION_INDEX_INVALID',
 			})
 		)
+	})
+
+	it.each([
+		['account username', (snapshot: any) => { snapshot.accountSummary.username = 'custom:account' }],
+		['account display name', (snapshot: any) => { snapshot.accountSummary.displayName = '//account.example/path' }],
+		['DM display name', (snapshot: any) => { snapshot.directMessages[0].displayName = 'www.friend.example' }],
+		['DM preview', (snapshot: any) => { snapshot.directMessages[0].lastVisibleMessage = '[preview](https://preview.example/x)' }],
+		['DM visible time', (snapshot: any) => { snapshot.directMessages[0].visibleTime = '192.0.2.44/path' }],
+		['channel guild name', (snapshot: any) => { snapshot.channels[0].guildName = 'mailto:guild@example.test' }],
+		['channel name', (snapshot: any) => { snapshot.channels[0].channelName = 'ftp://channel.example/path' }],
+	])('rejects a session snapshot retaining URL-like %s at the runtime boundary', async (_field, mutate) => {
+		const snapshot = {
+			generation: 4,
+			accountSummary: { username: 'visible_user', displayName: 'Visible User', avatarUrl: null },
+			directMessages: [{ targetRef: 'dm_opaque', displayName: 'Alpha', avatarUrl: null, lastVisibleMessage: 'Visible preview', visibleTime: '10:24', unread: true }],
+			channels: [{ guildName: 'Internal', channelName: 'general', type: 'text', unread: false, observedAt: '2026-08-17T08:09:10.000Z' }],
+			observedAt: '2026-08-17T08:09:10.000Z', adapterVersion: 'discord-dom-v1',
+		}
+		mutate(snapshot)
+		const api = browserApi({
+			tabs: [{ id: 42, windowId: 7, url: 'https://discord.com/channels/1/2' }],
+			sendMessage: vi.fn(async () => snapshot),
+		})
+		const response = vi.fn()
+		handleDiscordTabsScanMessage(
+			{ type: 'DISCORD_SESSIONS_SCAN_V1', tabId: 42, generation: 4 },
+			{ tab: { url: 'https://indofun.ai/page-agent' } }, response, api
+		)
+		await vi.waitFor(() => expect(response).toHaveBeenCalledWith({
+			success: false, error: 'DISCORD_SESSION_INDEX_INVALID',
+		}))
 	})
 
 	it('routes an exact bounded conversation read only through the verified Discord tab', async () => {

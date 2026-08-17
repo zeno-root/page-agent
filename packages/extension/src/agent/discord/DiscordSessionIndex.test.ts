@@ -6,6 +6,7 @@ import {
 	isDiscordSessionsScanMessage,
 	observeDiscordSessionIndex,
 } from './DiscordSessionIndex'
+import { containsUrlLikeText } from './DiscordUrlPolicy'
 
 function discordDocument(body: string) {
 	const window = new Window({ url: 'https://discord.com/channels/123/456' })
@@ -23,11 +24,11 @@ function sessionFixture() {
 		<section class="panels_v1">
 			<img class="avatar_v1" src="https://cdn.discordapp.com/avatars/1/me.png">
 			<span class="displayName_v1">Visible Account</span>
-			<span class="username_v1">visible.account</span>
+			<span class="username_v1">visible_account</span>
 		</section>
 		<aside class="sidebar_v1">
 			<div class="guildName_v1">Internal</div>
-			<div data-list-item-id="private-channels___alpha" class="channel_v1 modeUnread_v1">
+			<div data-list-item-id="private-channels___999999999" class="channel_v1 modeUnread_v1" aria-label="Direct Message with Alpha">
 				<img class="avatar_v1" src="https://cdn.discordapp.com/avatars/2/alpha.png">
 				<span class="name_v1">Alpha</span>
 				<span class="subtext_v1">Latest visible DM</span>
@@ -78,7 +79,7 @@ describe('observeDiscordSessionIndex', () => {
 		expect(snapshot).toMatchObject({
 			generation: 4,
 			accountSummary: {
-				username: 'visible.account',
+				username: 'visible_account',
 				displayName: 'Visible Account',
 				avatarUrl: 'https://cdn.discordapp.com/avatars/1/me.png',
 			},
@@ -124,7 +125,7 @@ describe('observeDiscordSessionIndex', () => {
 		const longPreview = 'P'.repeat(300)
 		const window = discordDocument(`
 			<section class="panels_v1"><span class="displayName_v1">${longName}</span></section>
-			<div data-list-item-id="private-channels___alpha" class="channel_v1">
+			<div data-list-item-id="private-channels___999999999" class="channel_v1" aria-label="Direct Message with Alpha">
 				<img class="avatar_v1" src="https://cdn.discordapp.com/avatars/2/alpha.png">
 				<span class="name_v1">${longName}</span>
 				<span class="subtext_v1">${longPreview}</span>
@@ -143,6 +144,65 @@ describe('observeDiscordSessionIndex', () => {
 		expect(snapshot.directMessages[0]?.lastVisibleMessage).toHaveLength(256)
 	})
 
+	it('registers only rows whose production direct-message evidence agrees on identity and accessibility', () => {
+		const window = discordDocument(`
+			<div data-list-item-id="private-channels___100" class="channel_v1" aria-label="Direct Message with Alpha">
+				<img class="avatar_v1" src="https://cdn.discordapp.com/avatars/2/alpha.png"><span class="name_v1">Alpha</span>
+				<a href="https://discord.com/channels/@me/100">Alpha</a>
+			</div>
+			<div data-list-item-id="private-channels___101" class="channel_v1" aria-label="Direct Message with Mismatch">
+				<img class="avatar_v1" src="https://cdn.discordapp.com/avatars/2/mismatch.png"><span class="name_v1">Mismatch</span>
+				<a href="https://discord.com/channels/@me/999">Mismatch</a>
+			</div>
+			<div data-list-item-id="private-channels___102" class="channel_v1">
+				<img class="avatar_v1" src="https://cdn.discordapp.com/avatars/2/nolabel.png"><span class="name_v1">No label</span>
+				<a href="https://discord.com/channels/@me/102">No label</a>
+			</div>
+			<div data-list-item-id="private-channels___103" class="channel_v1" aria-label="Group Direct Message">
+				<img class="avatar_v1" src="https://cdn.discordapp.com/avatars/2/group.png"><span class="name_v1">Group</span>
+				<a href="https://discord.com/channels/@me/103">Group</a>
+			</div>
+			<div data-list-item-id="private-channels___104" class="channel_v1" aria-label="Unknown direct message">
+				<img class="avatar_v1" src="https://cdn.discordapp.com/avatars/2/unknown.png"><span class="name_v1">Unknown</span>
+				<a href="https://discord.com/channels/@me/104">Unknown</a>
+			</div>
+			<div data-list-item-id="private-channels___105" class="channel_v1" title="私信 Alpha">
+				<img class="avatar_v1" src="https://cdn.discordapp.com/avatars/2/one.png"><img class="avatar_v1" src="https://cdn.discordapp.com/avatars/2/two.png"><span class="name_v1">Multiple</span>
+				<a href="https://discord.com/channels/@me/105">Multiple</a>
+			</div>
+			<div data-list-item-id="private-channels___106" class="channel_v1" title="私信 Beta">
+				<img class="avatar_v1" src="https://cdn.discordapp.com/avatars/2/beta.png"><span class="name_v1">Beta</span>
+				<a href="https://discord.com/channels/@me/106">Beta</a>
+			</div>
+		`)
+		const registry = createDiscordTargetRegistry(createRefFactory())
+		const snapshot = observeDiscordSessionIndex(window.document as unknown as Document, { generation: 4, registry })
+
+		expect(snapshot.directMessages.map((message) => message.displayName)).toEqual(['Alpha', 'Beta'])
+		expect(registry.resolveFriend(snapshot.directMessages[0]!.targetRef)).not.toBeNull()
+	})
+
+	it('redacts URL-like values from every session snapshot text field before the runtime boundary', () => {
+		const window = discordDocument(`
+			<section class="panels_v1"><span class="displayName_v1">ftp://account.example/profile</span><span class="username_v1">custom:account</span></section>
+			<div class="guildName_v1">//guild.example/path</div>
+			<div data-list-item-id="private-channels___100" class="channel_v1" aria-label="直接消息 Alpha">
+				<img class="avatar_v1" src="https://cdn.discordapp.com/avatars/2/alpha.png"><span class="name_v1">www.friend.example</span><span class="subtext_v1">[preview](https://preview.example/x)</span><time class="time_v1">192.0.2.44/path</time><a href="https://discord.com/channels/@me/100">Alpha</a>
+			</div>
+			<div data-list-item-id="channels___general" class="channel_v1"><span class="name_v1">mailto:channel@example.test</span></div>
+		`)
+		const snapshot = observeDiscordSessionIndex(window.document as unknown as Document, {
+			generation: 4, registry: createDiscordTargetRegistry(createRefFactory()),
+		})
+		const textFields = [
+			snapshot.accountSummary.username,
+			snapshot.accountSummary.displayName,
+			...snapshot.directMessages.flatMap((message) => [message.displayName, message.lastVisibleMessage, message.visibleTime]),
+			...snapshot.channels.flatMap((channel) => [channel.guildName, channel.channelName]),
+		]
+		for (const value of textFields) if (value !== null) expect(containsUrlLikeText(value)).toBe(false)
+	})
+
 	it('clears prior opaque targets when generation changes and rejects rows removed from the document', () => {
 		const window = sessionFixture()
 		const createRef = createRefFactory()
@@ -153,7 +213,7 @@ describe('observeDiscordSessionIndex', () => {
 		expect(firstRef).toBe('dm_opaque_1')
 		expect(registry.resolve(firstRef!)).not.toBeNull()
 
-		const detached = document.querySelector('[data-list-item-id="private-channels___alpha"]')!
+		const detached = document.querySelector('[data-list-item-id="private-channels___999999999"]')!
 		detached.remove()
 		expect(registry.resolve(firstRef!)).toBeNull()
 		const second = observeDiscordSessionIndex(document, { generation: 2, registry })

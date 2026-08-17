@@ -7,6 +7,7 @@ import {
 } from './DiscordDomAdapter'
 import type { DiscordConversationSnapshot, DiscordTargetRegistry } from './types'
 import { containsUrlLikeText, redactUrlLikeText } from './DiscordUrlPolicy'
+import { isOneToOneFriendRow } from './DiscordSessionIndex'
 
 const REQUIRED_LIMIT = 20
 const REQUIRED_MAX_CHARS = 8_000
@@ -137,14 +138,7 @@ function isCurrentTarget(target: Element): boolean {
 }
 
 function hasCurrentFriendEvidence(target: Element): boolean {
-	const indicators = [
-		target.getAttribute('data-channel-type'),
-		target.getAttribute('data-dm-kind'),
-		target.getAttribute('aria-label'),
-	].filter((value): value is string => value !== null).join(' ').toLowerCase()
-	if (/(?:^|\W)(?:group|group_dm|groupdm)(?:\W|$)/.test(indicators)) return false
-	const avatars = [...target.querySelectorAll('img[class*="avatar_"]')].filter(isVisibleDiscordElement)
-	return avatars.length === 1 && safeDiscordAvatarUrl(avatars[0] ?? null) !== null
+	return isOneToOneFriendRow(target)
 }
 
 function friendSummary(target: Element): DiscordConversationSnapshot['friend'] | null {

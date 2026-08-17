@@ -19,4 +19,16 @@ describe('Discord URL-like text policy', () => {
 		expect(containsUrlLikeText(redacted)).toBe(false)
 		expect(redacted).not.toContain('private.example')
 	})
+
+	it.each([
+		'Note: keep this visible',
+		'alpha: beta',
+		'C: drive',
+		'custom:payload',
+		'ftp://private.example/archive',
+		'mailto:private@example.test',
+	])('only treats a scheme as URL-like when it has URL payload: %s', (value) => {
+		const expected = ['custom:payload', 'ftp://private.example/archive', 'mailto:private@example.test'].includes(value)
+		expect(containsUrlLikeText(value)).toBe(expected)
+	})
 })

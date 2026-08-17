@@ -6,6 +6,7 @@ import {
 	safeDiscordAvatarUrl,
 	textFromDiscordElement,
 } from './DiscordDomAdapter'
+import { redactUrlLikeText } from './DiscordUrlPolicy'
 import {
 	DISCORD_ADAPTER_VERSION,
 	type DiscordChannelSummary,
@@ -56,18 +57,24 @@ export function observeDiscordSessionIndex(
 
 	const identityPanel = findVisibleDiscordElement(document, DISCORD_SELECTORS.identityPanel)
 	const accountSummary = {
-		username: identityPanel
-			? textFromDiscordElement(identityPanel, DISCORD_SELECTORS.username, MAX_DISPLAY_LABEL_LENGTH)
-			: null,
-		displayName: identityPanel
-			? textFromDiscordElement(identityPanel, DISCORD_SELECTORS.displayName, MAX_DISPLAY_LABEL_LENGTH)
-			: null,
+		username: sanitizeSessionText(
+			identityPanel
+				? textFromDiscordElement(identityPanel, DISCORD_SELECTORS.username, MAX_DISPLAY_LABEL_LENGTH)
+				: null
+		),
+		displayName: sanitizeSessionText(
+			identityPanel
+				? textFromDiscordElement(identityPanel, DISCORD_SELECTORS.displayName, MAX_DISPLAY_LABEL_LENGTH)
+				: null
+		),
 		avatarUrl: identityPanel
 			? safeDiscordAvatarUrl(findVisibleDiscordElement(identityPanel, DISCORD_SELECTORS.avatar))
 			: null,
 	}
 	const observedAt = new Date().toISOString()
-	const guildName = textFromDiscordElement(document, DISCORD_SELECTORS.guildName, MAX_DISPLAY_LABEL_LENGTH) ?? ''
+	const guildName = sanitizeSessionText(
+		textFromDiscordElement(document, DISCORD_SELECTORS.guildName, MAX_DISPLAY_LABEL_LENGTH)
+	) ?? ''
 
 	return {
 		generation: options.generation,
@@ -96,56 +103,76 @@ function collectDirectMessages(document: Document, registry: DiscordTargetRegist
 	const rows = collectVisibleRows(document, DISCORD_SESSION_SELECTORS.directMessageRows)
 	return rows.flatMap((row) => {
 		if (!isOneToOneFriendRow(row)) return []
-		const displayName = textFromDiscordElement(row, DISCORD_SESSION_SELECTORS.rowLabel, MAX_DISPLAY_LABEL_LENGTH)
+		const displayName = sanitizeSessionText(
+			textFromDiscordElement(row, DISCORD_SESSION_SELECTORS.rowLabel, MAX_DISPLAY_LABEL_LENGTH)
+		)
 		if (!displayName || !isVisibleDiscordElement(row)) return []
 		return [{
 			targetRef: registry.registerFriend(row),
 			displayName,
 			avatarUrl: safeDiscordAvatarUrl(findVisibleDiscordElement(row, DISCORD_SELECTORS.avatar)),
-			lastVisibleMessage: textFromDiscordElement(
-				row,
-				DISCORD_SESSION_SELECTORS.directMessagePreview,
-				MAX_DM_PREVIEW_LENGTH
-			),
-			visibleTime: textFromDiscordElement(row, DISCORD_SESSION_SELECTORS.visibleTime, MAX_DISPLAY_LABEL_LENGTH),
+			lastVisibleMessage: sanitizeSessionText(textFromDiscordElement(
+				row, DISCORD_SESSION_SELECTORS.directMessagePreview, MAX_DM_PREVIEW_LENGTH
+			)),
+			visibleTime: sanitizeSessionText(textFromDiscordElement(
+				row, DISCORD_SESSION_SELECTORS.visibleTime, MAX_DISPLAY_LABEL_LENGTH
+			)),
 			unread: hasUnreadState(row),
 		}]
 	})
 }
 
-function isOneToOneFriendRow(row: Element): boolean {
-	if (!isVisibleDiscordElement(row) || hasGroupIndicator(row)) return false
+export function isOneToOneFriendRow(row: Element): boolean {
+	if (!isVisibleDiscordElement(row) || hasGroupOrUnknownIndicator(row)) return false
 	const avatars = [...row.querySelectorAll('img[class*="avatar_"]')].filter(isVisibleDiscordElement)
 	if (avatars.length !== 1 || safeDiscordAvatarUrl(avatars[0] ?? null) === null) return false
-	return hasDirectMessageHref(row)
+	const channelId = privateChannelId(row)
+	return channelId !== null && hasMatchingDirectMessageHref(row, channelId) && hasDirectMessageAccessibility(row)
 }
 
-function hasGroupIndicator(row: Element): boolean {
+function hasGroupOrUnknownIndicator(row: Element): boolean {
 	const value = [
 		row.getAttribute('data-channel-type'),
 		row.getAttribute('data-dm-kind'),
-		row.getAttribute('aria-label'),
+		...accessibilityLabels(row),
 	].filter((item): item is string => item !== null).join(' ').toLowerCase()
-	return /(?:^|\W)(?:group|group_dm|groupdm)(?:\W|$)/.test(value)
+	return /(?:^|\W)(?:group|group_dm|groupdm|unknown)(?:\W|$)|群组|群組|群聊|未知/.test(value)
 }
 
-function hasDirectMessageHref(row: Element): boolean {
+function privateChannelId(row: Element): string | null {
+	return /^private-channels___(\d+)$/.exec(row.getAttribute('data-list-item-id') ?? '')?.[1] ?? null
+}
+
+function hasMatchingDirectMessageHref(row: Element, channelId: string): boolean {
 	const links = [...row.querySelectorAll('a[href]')].filter(isVisibleDiscordElement)
 	return links.some((link) => {
 		try {
 			const url = new URL(link.getAttribute('href') ?? '', row.ownerDocument.location.href)
-			return url.protocol === 'https:' && url.hostname === 'discord.com' && /^\/channels\/@me\/[^/]+\/?$/.test(url.pathname)
+			return url.protocol === 'https:' && url.hostname === 'discord.com' && url.pathname === `/channels/@me/${channelId}`
 		} catch {
 			return false
 		}
 	})
 }
 
+function hasDirectMessageAccessibility(row: Element): boolean {
+	return accessibilityLabels(row).some((label) => /\bdirect[\s-]+message\b|直接消息|直接訊息|私信|私訊/i.test(label))
+}
+
+function accessibilityLabels(row: Element): string[] {
+	return [row, ...row.querySelectorAll('a[href]')].flatMap((element) =>
+		[element.getAttribute('aria-label'), element.getAttribute('title')]
+			.filter((value): value is string => value !== null)
+	)
+}
+
 function collectChannels(document: Document, guildName: string, observedAt: string): DiscordChannelSummary[] {
 	if (!guildName) return []
 	const rows = collectVisibleRows(document, DISCORD_SESSION_SELECTORS.channelRows)
 	return rows.flatMap((row) => {
-		const channelName = textFromDiscordElement(row, DISCORD_SESSION_SELECTORS.rowLabel, MAX_DISPLAY_LABEL_LENGTH)
+		const channelName = sanitizeSessionText(
+			textFromDiscordElement(row, DISCORD_SESSION_SELECTORS.rowLabel, MAX_DISPLAY_LABEL_LENGTH)
+		)
 		if (!channelName) return []
 		return [{
 			guildName,
@@ -181,4 +208,8 @@ function createOpaqueSuffix(createRef: () => string): string {
 	const suffix = createRef()
 	if (!/^[A-Za-z0-9_-]{1,124}$/.test(suffix)) throw new Error('DISCORD_TARGET_REF_INVALID')
 	return suffix
+}
+
+function sanitizeSessionText(value: string | null): string | null {
+	return value === null ? null : redactUrlLikeText(value)
 }

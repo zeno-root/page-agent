@@ -459,7 +459,7 @@ function isSessionDirectMessage(value: unknown): boolean {
 		sameKeys(Object.keys(value), SESSION_DIRECT_MESSAGE_KEYS) &&
 		typeof value.targetRef === 'string' &&
 		/^dm_[A-Za-z0-9_-]{1,124}$/.test(value.targetRef) &&
-		isRequiredSessionText(value.displayName, 128) &&
+		isSafeSessionField(value.displayName, 128) &&
 		isSafeAvatarUrl(value.avatarUrl) &&
 		isSessionText(value.lastVisibleMessage, 256) &&
 		isSessionText(value.visibleTime) &&
@@ -471,8 +471,8 @@ function isSessionChannel(value: unknown): boolean {
 	return (
 		isRecord(value) &&
 		sameKeys(Object.keys(value), SESSION_CHANNEL_KEYS) &&
-		isRequiredSessionText(value.guildName, 128) &&
-		isRequiredSessionText(value.channelName, 128) &&
+		isSafeSessionField(value.guildName, 128) &&
+		isSafeSessionField(value.channelName, 128) &&
 		['text', 'voice', 'announcement', 'unknown'].includes(String(value.type)) &&
 		typeof value.unread === 'boolean' &&
 		isIsoTimestamp(value.observedAt)
@@ -556,7 +556,11 @@ function isSafeConversationField(value: unknown, maxLength: number): value is st
 }
 
 function isSessionText(value: unknown, maxLength = 128): value is string | null {
-	return value === null || isRequiredSessionText(value, maxLength)
+	return value === null || isSafeSessionField(value, maxLength)
+}
+
+function isSafeSessionField(value: unknown, maxLength: number): value is string {
+	return isRequiredSessionText(value, maxLength) && !containsUrlLikeText(value)
 }
 
 function isRequiredSessionText(value: unknown, maxLength: number): value is string {

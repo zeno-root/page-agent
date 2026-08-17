@@ -28,7 +28,7 @@ function conversationFixture() {
 		</section>
 		<header class="titleWrapper_v1"><h1 class="title_v1">Alpha</h1></header>
 		<aside class="sidebar_v1">
-			<div data-list-item-id="private-channels___999999999" aria-current="page" class="channel_v1">
+			<div data-list-item-id="private-channels___999999999" aria-current="page" class="channel_v1" aria-label="Direct Message with Alpha">
 				<img class="avatar_v1" src="https://cdn.discordapp.com/avatars/2/alpha.png">
 				<span class="name_v1">Alpha</span>
 				<a href="https://discord.com/channels/@me/999999999">Alpha direct DM</a>
@@ -57,7 +57,7 @@ function guardedConversationFixture() {
 		</section>
 		<header class="titleWrapper_v1"><h1 class="title_v1">Alpha</h1></header>
 		<aside class="sidebar_v1">
-			<div data-list-item-id="private-channels___999999999" aria-current="page" class="channel_v1">
+			<div data-list-item-id="private-channels___999999999" aria-current="page" class="channel_v1" aria-label="Direct Message with Alpha">
 				<img class="avatar_v1" src="https://cdn.discordapp.com/avatars/2/alpha.png">
 				<span class="name_v1">Alpha</span>
 				<a href="https://discord.com/channels/@me/999999999">Alpha direct DM</a>
@@ -238,6 +238,20 @@ describe('readDiscordConversation', () => {
 		expect(() => readDiscordConversation(window.document as unknown as Document, {
 			generation: 6, targetRef, limit: 20, maxChars: 8000, registry,
 		})).toThrowError('DISCORD_CONVERSATION_TARGET_STALE')
+	})
+
+	it('revalidates the indexed friend evidence before reading a DM', () => {
+		for (const mutate of [
+			(target: Element) => target.setAttribute('data-list-item-id', 'private-channels___100'),
+			(target: Element) => target.querySelector('a')!.setAttribute('href', 'https://discord.com/channels/@me/100'),
+			(target: Element) => target.removeAttribute('aria-label'),
+		]) {
+			const { window, registry, targetRef } = guardedConversationFixture()
+			mutate(window.document.querySelector('[data-list-item-id^="private-channels___"]')! as unknown as Element)
+			expect(() => readDiscordConversation(window.document as unknown as Document, {
+				generation: 6, targetRef, limit: 20, maxChars: 8000, registry,
+			})).toThrowError('DISCORD_CONVERSATION_NOT_DM')
+		}
 	})
 
 	it('does not inspect row 21 and rejects message lists whose visible chronology cannot be proven', () => {
