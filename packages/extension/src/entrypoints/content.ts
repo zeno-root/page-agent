@@ -12,6 +12,10 @@ import {
 	isTrustedIndofunAigcOrigin,
 } from '@/agent/pageBridgeAuth'
 import { resolveActiveDiscordConfirmation } from '@/agent/discord/DiscordConfirmationGate'
+import {
+	createPlatformBridgeContentHandler,
+	type PlatformBridgeTaskInput,
+} from '@/agent/platformBridge.content'
 
 // import { DEMO_CONFIG } from '@/agent/constants'
 
@@ -22,13 +26,75 @@ export default defineContentScript({
 	runAt: 'document_end',
 
 	main() {
+		if ((window as any).__PAGE_AGENT_CONTENT_V2_INSTALLED__ === true) return
+		;(window as any).__PAGE_AGENT_CONTENT_V2_INSTALLED__ = true
 		console.debug(`${DEBUG_PREFIX} Loaded on ${window.location.href}`)
 		initPageController()
 		initializeDiscordDomObserver()
 		initializePlatformAppearanceObserver()
+		initializePlatformBridgeV2()
 		void initializePageBridge()
 	},
 })
+
+function initializePlatformBridgeV2() {
+	if (!isTrustedIndofunAigcOrigin(window.location.href)) return
+	let multiPageAgent: any = null
+	let activeRequestId = ''
+	let activeActivity: ((value: unknown) => void) | null = null
+
+	window.addEventListener('page-agent-discord-confirmation-required', ((event: CustomEvent) => {
+		if (!activeRequestId || !activeActivity) return
+		activeActivity({ type: 'discord_confirmation_required', confirmation: event.detail })
+	}) as EventListener)
+
+	const handler = createPlatformBridgeContentHandler({
+		windowRef: window,
+		origin: window.location.origin,
+		sendRuntimeMessage: (message) => chrome.runtime.sendMessage(message),
+		executeTask: async (input: PlatformBridgeTaskInput) => {
+			const { MultiPageAgent } = await import('@/agent/MultiPageAgent')
+			const { appearance, systemInstruction, ...agentConfig } = input.config as any
+			if (appearance) await savePlatformAppearanceSnapshot(appearance)
+			multiPageAgent?.dispose()
+			multiPageAgent = new MultiPageAgent({
+				...agentConfig,
+				instructions: systemInstruction ? { system: systemInstruction } : undefined,
+			})
+			activeRequestId = input.requestId
+			activeActivity = (value) => input.onActivity(value)
+			multiPageAgent.addEventListener('statuschange', () => {
+				if (activeRequestId === input.requestId) input.onStatusChange(multiPageAgent.status)
+			})
+			multiPageAgent.addEventListener('activity', (event: CustomEvent) => {
+				if (activeRequestId === input.requestId) input.onActivity(event.detail)
+			})
+			multiPageAgent.addEventListener('historychange', () => {
+				if (activeRequestId === input.requestId) input.onHistoryUpdate(multiPageAgent.history)
+			})
+			try {
+				return await multiPageAgent.execute(input.task)
+			} finally {
+				if (activeRequestId === input.requestId) {
+					activeRequestId = ''
+					activeActivity = null
+				}
+			}
+		},
+		stopTask: async (requestId) => {
+			if (activeRequestId !== requestId) return
+			multiPageAgent?.stop()
+			activeRequestId = ''
+			activeActivity = null
+		},
+		saveAppearance: async (appearance) => {
+			await savePlatformAppearanceSnapshot(appearance)
+		},
+	})
+	window.addEventListener('message', (event) => {
+		void handler(event)
+	})
+}
 
 function initializeDiscordDomObserver() {
 	chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {

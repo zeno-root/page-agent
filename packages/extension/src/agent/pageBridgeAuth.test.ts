@@ -8,7 +8,9 @@ import {
 	authorizePageBridgeOrigin,
 	createDiscordBridgeContentMessageHandler,
 	isDiscordBridgeAction,
+	isTrustedIndofunAigcOrigin,
 	shouldExposePageBridge,
+	TRUSTED_AIGC_ORIGINS,
 } from './pageBridgeAuth'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -173,91 +175,34 @@ describe('content script page bridge authorization', () => {
 		}
 	})
 
-	it('allows trusted Indofun AIGC origins without manual token pairing', () => {
-		expect(
-			shouldExposePageBridge({
-				href: 'http://127.0.0.1:4800/',
-				extensionToken: 'extension-token',
-				pageToken: '',
-			})
-		).toBe(true)
-		expect(
-			shouldExposePageBridge({
-				href: 'http://localhost:4800/',
-				extensionToken: 'extension-token',
-				pageToken: null,
-			})
-		).toBe(true)
-		expect(
-			shouldExposePageBridge({
-				href: 'http://[::1]:4800/',
-				extensionToken: 'extension-token',
-				pageToken: null,
-			})
-		).toBe(true)
-		expect(
-			shouldExposePageBridge({
-				href: 'https://indofun.ai/',
-				extensionToken: 'extension-token',
-				pageToken: null,
-			})
-		).toBe(true)
-		expect(
-			shouldExposePageBridge({
-				href: 'http://indofun.ai/',
-				extensionToken: 'extension-token',
-				pageToken: 'extension-token',
-			})
-		).toBe(false)
-		expect(
-			shouldExposePageBridge({
-				href: 'https://indofun.ai:3333/',
-				extensionToken: 'extension-token',
-				pageToken: null,
-			})
-		).toBe(true)
-		expect(
-			shouldExposePageBridge({
-				href: 'https://www.indofun.ai/',
-				extensionToken: 'extension-token',
-				pageToken: null,
-			})
-		).toBe(true)
-		expect(
-			shouldExposePageBridge({
-				href: 'https://api.indofun.ai/',
-				extensionToken: 'extension-token',
-				pageToken: null,
-			})
-		).toBe(true)
-		expect(
-			shouldExposePageBridge({
-				href: 'https://aigc.indofun.ai/',
-				extensionToken: 'extension-token',
-				pageToken: null,
-			})
-		).toBe(false)
-		expect(
-			shouldExposePageBridge({
-				href: 'https://staging.aigc.indofun.ai/',
-				extensionToken: 'extension-token',
-				pageToken: null,
-			})
-		).toBe(false)
-		expect(
-			shouldExposePageBridge({
-				href: 'https://aigc.indofun.com/',
-				extensionToken: 'extension-token',
-				pageToken: null,
-			})
-		).toBe(false)
-		expect(
-			shouldExposePageBridge({
-				href: 'https://other.indofun.com/',
-				extensionToken: 'extension-token',
-				pageToken: null,
-			})
-		).toBe(false)
+	it('allows only the exact approved AIGC platform origins without token pairing', () => {
+		expect(TRUSTED_AIGC_ORIGINS).toEqual([
+			'http://localhost:4800',
+			'http://127.0.0.1:4800',
+			'https://dev.indofun.ai',
+			'https://beta.indofun.ai',
+			'https://indofun.ai',
+			'https://www.indofun.ai',
+		])
+
+		for (const origin of TRUSTED_AIGC_ORIGINS) {
+			expect(isTrustedIndofunAigcOrigin(`${origin}/page-agent?x=1#status`)).toBe(true)
+			expect(shouldExposePageBridge({ href: origin, extensionToken: null, pageToken: null })).toBe(true)
+		}
+
+		for (const href of [
+			'https://api.indofun.ai/',
+			'https://aigc.indofun.ai/',
+			'https://indofun.ai:3333/',
+			'https://dev.indofun.ai:8443/',
+			'http://dev.indofun.ai/',
+			'http://[::1]:4800/',
+			'https://indofun.com/',
+			'data:text/html,hello',
+			'not a url',
+		]) {
+			expect(isTrustedIndofunAigcOrigin(href)).toBe(false)
+		}
 	})
 
 	it('allows only the exact HTTPS dev platform origin without manual token pairing', () => {

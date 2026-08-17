@@ -1,6 +1,7 @@
 import type { AgentActivity, AgentStatus, ExecutionResult, HistoricalEvent } from '@page-agent/core'
 
 import { buildPageAgentExecuteConfig, createDiscordBridgeApi } from '@/agent/pageBridgeAuth'
+import { installPlatformBridgeMain } from '@/agent/platformBridge.main'
 
 export type Execute = (task: string, config: ExecuteConfig) => Promise<ExecutionResult>
 
@@ -40,8 +41,13 @@ export interface ExecuteConfig {
 }
 
 export default defineUnlistedScript(() => {
-	let _lastId = 0
 	const targetOrigin = pageMessageTargetOrigin()
+	if ((window as any).__PAGE_AGENT_MAIN_WORLD_V2_INSTALLED__ === true) {
+		installPlatformBridgeMain(window, targetOrigin)
+		return
+	}
+	;(window as any).__PAGE_AGENT_MAIN_WORLD_V2_INSTALLED__ = true
+	let _lastId = 0
 	function getId() {
 		_lastId += 1
 		return _lastId
@@ -158,6 +164,7 @@ export default defineUnlistedScript(() => {
 		confirmDiscordAction: discordBridge.confirmDiscordAction,
 		rejectDiscordAction: discordBridge.rejectDiscordAction,
 	}
+	installPlatformBridgeMain(window, targetOrigin)
 })
 
 function pageMessageTargetOrigin(): string {

@@ -1,16 +1,17 @@
-const LOOPBACK_AIGC_HOSTS = new Set([
-	'localhost:4800',
-	'127.0.0.1:4800',
-	'[::1]:4800',
-])
+export const TRUSTED_AIGC_ORIGINS = Object.freeze([
+	'http://localhost:4800',
+	'http://127.0.0.1:4800',
+	'https://dev.indofun.ai',
+	'https://beta.indofun.ai',
+	'https://indofun.ai',
+	'https://www.indofun.ai',
+] as const)
 
-const SECURE_AIGC_HOSTS = new Set([
-	'indofun.ai',
-	'indofun.ai:3333',
-	'www.indofun.ai',
-	'api.indofun.ai',
-	'dev.indofun.ai',
-])
+const TRUSTED_AIGC_ORIGIN_SET = new Set<string>(TRUSTED_AIGC_ORIGINS)
+const SECURE_AIGC_HOSTS = new Set(
+	TRUSTED_AIGC_ORIGINS.filter((origin) => origin.startsWith('https://'))
+		.map((origin) => new URL(origin).host)
+)
 
 const DISCORD_SCAN_RESULT_KEYS = [
 	'adapterVersion',
@@ -667,9 +668,7 @@ function trustedOrigin(href: string): string {
 export function isTrustedIndofunAigcOrigin(href: string): boolean {
 	try {
 		const url = new URL(href)
-		if (url.protocol === 'http:') return LOOPBACK_AIGC_HOSTS.has(url.host)
-		if (url.protocol !== 'https:') return false
-		return LOOPBACK_AIGC_HOSTS.has(url.host) || SECURE_AIGC_HOSTS.has(url.host)
+		return TRUSTED_AIGC_ORIGIN_SET.has(url.origin)
 	} catch {
 		return false
 	}
