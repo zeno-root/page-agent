@@ -72,6 +72,24 @@ describe('Discord conversation content responder', () => {
 			message: 'exact draft', authorizationToken: 'authorization_1',
 		})).toEqual({ status: 'failed', errorCode: 'DISCORD_SEND_CONVERSATION_STALE' })
 	})
+
+	it('does not let an older handler dispose remove or revive a newer history wrapper', async () => {
+		const first = fixture()
+		const second = createDiscordConversationContentHandler({
+			document: first.window.document as unknown as Document,
+			location: first.window.location as unknown as Location,
+			registry: createDiscordTargetRegistry(() => 'second'),
+		})
+		const secondRef = index(second)
+		const secondRead = read(second, secondRef) as any
+		first.handler.dispose()
+		first.window.history.pushState({}, '', '/channels/@me/998')
+		expect(await second({
+			type: 'DISCORD_DIRECT_MESSAGE_SEND_V1', targetRef: secondRef,
+			conversationNonce: secondRead.conversationNonce, message: 'exact draft', authorizationToken: 'authorization_1',
+		})).toEqual({ status: 'failed', errorCode: 'DISCORD_SEND_CONVERSATION_STALE' })
+		second.dispose()
+	})
 	it('sends only to the current indexed friend using the latest conversation nonce', async () => {
 		const { handler, window } = fixture()
 		const targetRef = index(handler)
@@ -81,7 +99,7 @@ describe('Discord conversation content responder', () => {
 			composer.textContent = ''
 			window.document.querySelector('[data-list-id="chat-messages"]')!.insertAdjacentHTML(
 				'beforeend',
-				'<li data-message-direction="outgoing"><div class="messageContent_v1">exact draft</div></li>'
+				'<li data-message-id="100" data-message-direction="outgoing"><div class="messageContent_v1">exact draft</div></li>'
 			)
 		})
 

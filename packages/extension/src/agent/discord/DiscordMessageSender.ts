@@ -40,9 +40,17 @@ export async function sendDiscordDirectMessage(
 	const outgoingBefore = snapshotOutgoingRows(input.document, channelId)
 
 	composer.focus()
-	composer.dispatchEvent(new view.Event('beforeinput', { bubbles: true, cancelable: true, composed: true }))
-	composer.textContent = input.message
-	composer.dispatchEvent(new view.Event('input', { bubbles: true, composed: true }))
+	const beforeInputAccepted = composer.dispatchEvent(inputEvent(view, 'beforeinput', input.message, true))
+	if (!beforeInputAccepted && composer.textContent !== input.message) return failed('DISCORD_SEND_INPUT_REJECTED')
+	if (beforeInputAccepted) {
+		// Match page-controller's contenteditable strategy: synthetic Slate/React
+		// events first, then native execCommand when the DOM did not take the text.
+		composer.innerText = input.message
+		composer.dispatchEvent(inputEvent(view, 'input', input.message, false))
+	}
+	if (composer.textContent !== input.message && !insertWithExecCommand(input.document, composer, input.message)) {
+		return failed('DISCORD_SEND_INPUT_FAILED')
+	}
 	// Do not press Enter after a framework, extension, or page mutation changed
 	// what is in the composer. This is deliberately conservative.
 	if (!composer.isConnected || !isCurrentComposer(input.document, composer, channelId) || composer.textContent !== input.message) return unknown()
@@ -51,6 +59,32 @@ export async function sendDiscordDirectMessage(
 		key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, composed: true,
 	}))
 	return observeOutcome(input.document, composer, channelId, input.message, outgoingBefore, input.observationTimeoutMs)
+}
+
+function inputEvent(view: Window, type: 'beforeinput' | 'input', data: string, cancelable: boolean): Event {
+	const constructors = view as unknown as { InputEvent?: typeof InputEvent; Event: typeof Event }
+	if (typeof constructors.InputEvent === 'function') {
+		return new constructors.InputEvent(type, { bubbles: true, composed: true, cancelable, inputType: 'insertText', data })
+	}
+	const event = new constructors.Event(type, { bubbles: true, composed: true, cancelable }) as Event & { data?: string; inputType?: string }
+	Object.defineProperties(event, { data: { value: data }, inputType: { value: 'insertText' } })
+	return event
+}
+
+function insertWithExecCommand(document: Document, composer: HTMLElement, message: string): boolean {
+	const execCommand = (document as Document & { execCommand?: (command: string, showUi?: boolean, value?: string) => boolean }).execCommand
+	if (typeof execCommand !== 'function') return false
+	try {
+		const selection = document.defaultView?.getSelection()
+		const range = document.createRange()
+		range.selectNodeContents(composer)
+		selection?.removeAllRanges()
+		selection?.addRange(range)
+		execCommand.call(document, 'delete', false)
+		return execCommand.call(document, 'insertText', false, message) && composer.textContent === message
+	} catch {
+		return false
+	}
 }
 
 function validInput(input: DiscordDirectMessageSendInput): boolean {
@@ -165,6 +199,7 @@ function deterministicRejection(composer: HTMLElement, channelId: string): boole
 interface OutgoingRowSnapshot {
 	elements: Set<HTMLElement>
 	stableIds: Set<string>
+	maxStableId: string | null
 }
 
 function snapshotOutgoingRows(document: Document, channelId: string): OutgoingRowSnapshot {
@@ -172,6 +207,7 @@ function snapshotOutgoingRows(document: Document, channelId: string): OutgoingRo
 	return {
 		elements,
 		stableIds: new Set([...elements].map(stableOutgoingRowId).filter((value): value is string => value !== null)),
+		maxStableId: maximumStableId([...elements].map(stableOutgoingRowId).filter((value): value is string => value !== null)),
 	}
 }
 
@@ -181,12 +217,15 @@ function hasNewExactOutgoingMessage(
 	message: string,
 	before: OutgoingRowSnapshot
 ): boolean {
-	for (const row of outgoingRows(document, channelId)) {
+	const rows = outgoingRows(document, channelId)
+	if ([...before.elements].some((row) => !rows.includes(row))) return false
+	for (const row of rows) {
 		// A recycled/pre-existing row is ambiguous even if its text now happens to
 		// match; it cannot prove that this Enter produced a new outgoing message.
 		if (before.elements.has(row)) continue
 		const stableId = stableOutgoingRowId(row)
-		if (stableId !== null && before.stableIds.has(stableId)) continue
+		if (stableId === null || before.stableIds.has(stableId) ||
+			(before.maxStableId !== null && !strictlyAfter(stableId, before.maxStableId))) continue
 		for (const content of row.querySelectorAll<HTMLElement>('[class*="messageContent_"], [data-message-content]')) {
 			if (isVisibleDiscordElement(content) && content.textContent === message) return true
 		}
@@ -205,11 +244,17 @@ function outgoingRows(document: Document, channelId: string): HTMLElement[] {
 }
 
 function stableOutgoingRowId(row: HTMLElement): string | null {
-	for (const name of ['data-message-id', 'data-list-item-id', 'id']) {
-		const value = row.getAttribute(name)
-		if (value) return `${name}:${value}`
-	}
-	return null
+	const raw = row.getAttribute('data-message-id') ?? row.getAttribute('data-list-item-id') ?? row.id
+	const decimal = /(?:^|___|-)(\d+)$/.exec(raw ?? '')?.[1]
+	return decimal ? decimal.replace(/^0+/, '') || '0' : null
+}
+
+function maximumStableId(values: string[]): string | null {
+	return values.reduce<string | null>((maximum, value) => !maximum || strictlyAfter(value, maximum) ? value : maximum, null)
+}
+
+function strictlyAfter(left: string, right: string): boolean {
+	return left.length === right.length ? left > right : left.length > right.length
 }
 
 function failed(errorCode: string): DiscordSendResult {

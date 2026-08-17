@@ -13,6 +13,14 @@ type PrivateAccountFingerprint = readonly [
 	avatarUrl: string | null,
 ]
 
+interface HistoryWrapperMeta {
+	active: boolean
+	previous: History['pushState']
+}
+
+const historyPushWrappers = new WeakMap<History['pushState'], HistoryWrapperMeta>()
+const historyReplaceWrappers = new WeakMap<History['replaceState'], HistoryWrapperMeta>()
+
 type ConversationBinding = {
 	targetRef: string
 	conversationNonce: string
@@ -71,15 +79,21 @@ export function createDiscordConversationContentHandler({
 	const history = window?.history
 	const originalPushState = history?.pushState
 	const originalReplaceState = history?.replaceState
+	let pushWrapper: History['pushState'] | null = null
+	let replaceWrapper: History['replaceState'] | null = null
 	if (history && originalPushState && originalReplaceState) {
-		history.pushState = function (...args) {
+		pushWrapper = function (this: History, ...args) {
 			lifecycleInvalidate()
 			return originalPushState.apply(this, args)
 		}
-		history.replaceState = function (...args) {
+		replaceWrapper = function (this: History, ...args) {
 			lifecycleInvalidate()
 			return originalReplaceState.apply(this, args)
 		}
+		historyPushWrappers.set(pushWrapper, { active: true, previous: originalPushState })
+		historyReplaceWrappers.set(replaceWrapper, { active: true, previous: originalReplaceState })
+		history.pushState = pushWrapper
+		history.replaceState = replaceWrapper
 	}
 	const handler = ((message: unknown): unknown | undefined => {
 		if (!isTrustedDiscordLocation(location)) return
@@ -129,8 +143,10 @@ export function createDiscordConversationContentHandler({
 		window?.removeEventListener('popstate', lifecycleInvalidate)
 		window?.removeEventListener('hashchange', lifecycleInvalidate)
 		window?.removeEventListener('pagehide', lifecycleInvalidate)
-		if (history && history.pushState !== originalPushState) history.pushState = originalPushState!
-		if (history && history.replaceState !== originalReplaceState) history.replaceState = originalReplaceState!
+		if (pushWrapper) historyPushWrappers.get(pushWrapper)!.active = false
+		if (replaceWrapper) historyReplaceWrappers.get(replaceWrapper)!.active = false
+		if (history && pushWrapper && history.pushState === pushWrapper) history.pushState = activeHistoryMethod(originalPushState!, historyPushWrappers)
+		if (history && replaceWrapper && history.replaceState === replaceWrapper) history.replaceState = activeHistoryMethod(originalReplaceState!, historyReplaceWrappers)
 	}
 	return handler
 
@@ -157,6 +173,14 @@ export function createDiscordConversationContentHandler({
 			attributeFilter: ['aria-current', 'data-active', 'data-channel-id', 'contenteditable'],
 		})
 	}
+}
+
+function activeHistoryMethod<T extends History['pushState'] | History['replaceState']>(
+	method: T,
+	wrappers: WeakMap<T, HistoryWrapperMeta>
+): T {
+	const meta = wrappers.get(method)
+	return meta && !meta.active ? activeHistoryMethod(meta.previous as T, wrappers) : method
 }
 
 function friendSummary(target: Element): string | null {

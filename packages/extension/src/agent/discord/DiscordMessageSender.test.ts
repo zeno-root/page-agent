@@ -31,6 +31,7 @@ function valid(overrides: Partial<Parameters<typeof sendDiscordDirectMessage>[0]
 		composer.textContent = ''
 		const outgoing = document.createElement('li')
 		outgoing.setAttribute('data-message-direction', 'outgoing')
+		outgoing.setAttribute('data-message-id', '100')
 		outgoing.innerHTML = '<div class="messageContent_v1">draft reply</div>'
 		document.querySelector('[data-list-id="chat-messages"]')!.append(outgoing)
 	})
@@ -52,6 +53,34 @@ describe('sendDiscordDirectMessage', () => {
 		})
 	})
 
+	it('uses cancellable Slate input events and never presses Enter when beforeinput rejects insertion', async () => {
+		const input = valid()
+		let enterCount = 0
+		input.composer.addEventListener('beforeinput', (event) => event.preventDefault())
+		input.composer.addEventListener('keydown', () => { enterCount += 1 })
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'failed', errorCode: 'DISCORD_SEND_INPUT_REJECTED',
+		})
+		expect(enterCount).toBe(0)
+	})
+
+	it('falls back to execCommand only when synthetic insertion did not write the exact body', async () => {
+		const input = valid()
+		const calls: unknown[][] = []
+		Object.defineProperty(input.document, 'execCommand', { value: (command: string, _ui: boolean, value?: string) => {
+			calls.push([command, value])
+			if (command === 'insertText') input.composer.textContent = value ?? ''
+			return true
+		} })
+		Object.defineProperty(input.composer, 'innerText', { get: () => '', set: () => {}, configurable: true })
+		input.composer.addEventListener('beforeinput', (event: any) => {
+			expect(event.inputType).toBe('insertText')
+			expect(event.data).toBe('draft reply')
+		})
+		await expect(sendDiscordDirectMessage(input)).resolves.toMatchObject({ status: 'sent' })
+		expect(calls).toEqual([['delete', undefined], ['insertText', 'draft reply']])
+	})
+
 	it('does not mistake a historical identical outgoing row for this send attempt', async () => {
 		const harness = fixture((composer) => { composer.textContent = '' })
 		const input = {
@@ -64,6 +93,7 @@ describe('sendDiscordDirectMessage', () => {
 		}
 		const history = input.document.createElement('li')
 		history.setAttribute('data-message-direction', 'outgoing')
+		history.setAttribute('data-message-id', '99')
 		history.innerHTML = '<div class="messageContent_v1">draft reply</div>'
 		input.document.querySelector('[data-list-id="chat-messages"]')!.append(history)
 		input.composer.addEventListener('keydown', () => {

@@ -446,7 +446,22 @@ function isDirectMessagePreparationResponse(value: unknown): value is { success:
 function isDirectMessageSendResponse(value: unknown): value is { success: true; result: DiscordSendResult } {
 	if (!value || typeof value !== 'object' || (value as any).success !== true) return false
 	const result = (value as any).result
-	return result?.status === 'sent' || result?.status === 'unknown' || result?.status === 'failed'
+	if (!result || typeof result !== 'object' || Array.isArray(result)) return false
+	const keys = Object.keys(result).sort().join('\n')
+	if (result.status === 'sent') {
+		return keys === ['observedAt', 'status'].join('\n') && isCanonicalObservedAt(result.observedAt)
+	}
+	if (result.status === 'unknown') {
+		return keys === ['errorCode', 'status'].join('\n') && result.errorCode === 'DISCORD_SEND_RESULT_UNKNOWN'
+	}
+	return result.status === 'failed' && keys === ['errorCode', 'status'].join('\n') &&
+		typeof result.errorCode === 'string' && /^[A-Z][A-Z0-9_]{1,95}$/.test(result.errorCode)
+}
+
+function isCanonicalObservedAt(value: unknown): boolean {
+	if (typeof value !== 'string') return false
+	const date = new Date(value)
+	return Number.isFinite(date.getTime()) && date.toISOString() === value
 }
 
 function directMessageFailed(errorCode: string): DiscordSendResult {

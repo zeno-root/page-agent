@@ -2,6 +2,7 @@ import { Window } from 'happy-dom'
 import { describe, expect, it, vi } from 'vitest'
 
 import { RemotePageController } from '../RemotePageController'
+import { createTabTools } from '../tabTools'
 import { createDiscordBridgeContentMessageHandler } from '../pageBridgeAuth'
 import { handleDiscordConfirmationAuthorizationMessage } from '../RemotePageController.background'
 import { DiscordConfirmationGate, activateDiscordConfirmationGate, resolveActiveDiscordConfirmation } from './DiscordConfirmationGate'
@@ -81,20 +82,21 @@ function createHarness() {
 	const confirm = async () => bridge({ source: window, origin: 'https://indofun.ai', data: {
 		channel: 'PAGE_AGENT_EXT_REQUEST', id: 1, action: 'DISCORD_CONFIRM_V1', payload: { confirmationId: 'confirmation-1' },
 	} })
-	return { controller, snapshot, session, confirm, confirmations, browserApi, contentMessages, authorizationMessages, deactivate }
+	const tools = createTabTools(controller.tabsController, { sendDiscordDirectMessage: (input) => controller.sendDiscordDirectMessage(input) })
+	return { controller, tools, snapshot, session, confirm, confirmations, browserApi, contentMessages, authorizationMessages, deactivate }
 }
 
 describe('authorized Discord direct-message integration', () => {
 	it('uses the real agent action, gate, page handoff, tabs router, content handler, and sender exactly once', async () => {
 		const harness = createHarness()
 		try {
-			const pending = harness.controller.sendDiscordDirectMessage({
-				targetRef: harness.session.directMessages[0].targetRef,
-				conversationNonce: harness.snapshot.conversationNonce, message: 'exact body',
+			const pending = harness.tools.send_discord_direct_message!.execute({
+				target_ref: harness.session.directMessages[0].targetRef,
+				conversation_nonce: harness.snapshot.conversationNonce, message: 'exact body',
 			})
 			await vi.waitFor(() => expect(harness.confirmations).toHaveLength(1))
 			await harness.confirm()
-			await expect(pending).resolves.toEqual({ status: 'sent', observedAt: expect.any(String) })
+			await expect(pending).resolves.toMatch(/"status":"sent"/)
 			expect(harness.authorizationMessages).toHaveLength(1)
 			expect(harness.contentMessages.filter((message: any) => message.type === 'DISCORD_DIRECT_MESSAGE_SEND_V1')).toHaveLength(1)
 		} finally {
@@ -110,9 +112,9 @@ describe('authorized Discord direct-message integration', () => {
 	])('consumes a real authorization on %s mismatch before it can reach the content sender', async (_field, changed) => {
 		const harness = createHarness()
 		try {
-			const pending = harness.controller.sendDiscordDirectMessage({
-				targetRef: harness.session.directMessages[0].targetRef,
-				conversationNonce: harness.snapshot.conversationNonce, message: 'exact body',
+			const pending = harness.tools.send_discord_direct_message!.execute({
+				target_ref: harness.session.directMessages[0].targetRef,
+				conversation_nonce: harness.snapshot.conversationNonce, message: 'exact body',
 			})
 			await vi.waitFor(() => expect(harness.confirmations).toHaveLength(1))
 			await harness.confirm()
@@ -125,7 +127,7 @@ describe('authorized Discord direct-message integration', () => {
 			}, { tab: { url: AIGC_URL } }, resolve, harness.browserApi))
 			expect(response).toEqual({ success: true, result: { status: 'failed', errorCode: 'PAGE_AGENT_CONFIRMATION_REQUIRED' } })
 			expect(harness.contentMessages.filter((message: any) => message.type === 'DISCORD_DIRECT_MESSAGE_SEND_V1')).toHaveLength(0)
-			await expect(pending).resolves.toEqual({ status: 'failed', errorCode: 'PAGE_AGENT_CONFIRMATION_REQUIRED' })
+			await expect(pending).resolves.toBe('{"status":"failed","errorCode":"PAGE_AGENT_CONFIRMATION_REQUIRED"}')
 		} finally {
 			harness.deactivate()
 			delete (globalThis as any).chrome

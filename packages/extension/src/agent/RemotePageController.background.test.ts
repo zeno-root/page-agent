@@ -157,4 +157,13 @@ describe('handlePageControlMessage execute_javascript', () => {
 			success: false, error: 'PAGE_AGENT_CONFIRMATION_REQUIRED',
 		})
 	})
+
+	it('never forwards the dedicated direct-message action into the generic PageController dispatch', async () => {
+		const { tabs } = installChromeMock()
+		await expect(dispatch('execute_discord_confirmed_action', {
+			action: 'send_discord_direct_message', payload: {}, confirmationId: 'untrusted-1',
+			targetProof: 'proof-1', authorizationToken: 'approval-token-1',
+		})).resolves.toEqual({ success: false, error: 'PAGE_AGENT_CONFIRMATION_REQUIRED' })
+		expect(tabs.sendMessage).not.toHaveBeenCalled()
+	})
 })
