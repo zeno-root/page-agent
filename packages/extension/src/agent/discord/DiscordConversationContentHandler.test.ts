@@ -41,6 +41,20 @@ function read(
 }
 
 describe('Discord conversation content responder', () => {
+	it('keeps prepare bound after reading a current uid-scoped Discord DM row', () => {
+		const { handler, window } = fixture()
+		window.document.querySelector('[data-list-item-id="private-channels___999"]')!
+			.setAttribute('data-list-item-id', 'private-channels-uid_22___999')
+		const targetRef = index(handler)
+		const snapshot = read(handler, targetRef) as any
+
+		expect(handler({
+			type: 'DISCORD_DIRECT_MESSAGE_PREPARE_V1',
+			targetRef,
+			conversationNonce: snapshot.conversationNonce,
+		})).toEqual({ targetSummary: 'Direct message with Alpha' })
+	})
+
 	it('invalidates the read nonce when its target, route binding, or composer is remounted', async () => {
 		const { handler, window } = fixture()
 		const targetRef = index(handler)

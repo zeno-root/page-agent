@@ -7,7 +7,7 @@ import {
 } from './DiscordDomAdapter'
 import type { DiscordConversationSnapshot, DiscordTargetRegistry } from './types'
 import { containsUrlLikeText, redactUrlLikeText } from './DiscordUrlPolicy'
-import { isOneToOneFriendRow } from './DiscordSessionIndex'
+import { discordDirectMessageChannelId, isOneToOneFriendRow } from './DiscordSessionIndex'
 
 const REQUIRED_LIMIT = 20
 const REQUIRED_MAX_CHARS = 8_000
@@ -84,12 +84,13 @@ export function readDiscordConversation(
 		throw conversationError('DISCORD_CONVERSATION_TARGET_STALE')
 	}
 	const target = input.registry.resolve(input.targetRef)
-	if (!target || target.ownerDocument !== document || !isCurrentTarget(target))
+	if (!target || target.ownerDocument !== document)
 		throw conversationError('DISCORD_CONVERSATION_TARGET_STALE')
 	if (input.registry.resolveFriend(input.targetRef) !== target)
 		throw conversationError('DISCORD_CONVERSATION_NOT_DM')
 	if (!isDirectMessageRoute(document)) throw conversationError('DISCORD_CHANNEL_READ_FORBIDDEN')
 	if (!hasCurrentFriendEvidence(target)) throw conversationError('DISCORD_CONVERSATION_NOT_DM')
+	if (!isCurrentTarget(target)) throw conversationError('DISCORD_CONVERSATION_TARGET_STALE')
 
 	const friend = friendSummary(target)
 	if (!friend) throw conversationError('DISCORD_CONVERSATION_NOT_DM')
@@ -145,11 +146,9 @@ function isDirectMessageRoute(document: Document): boolean {
 }
 
 function isCurrentTarget(target: Element): boolean {
-	return (
-		target.getAttribute('aria-current') === 'page' ||
-		target.getAttribute('data-active') === 'true' ||
-		/(?:^|\s)(?:selected|channelSelected)(?:_|\s|$)/.test(target.className)
-	)
+	const channelId = discordDirectMessageChannelId(target)
+	const currentPath = target.ownerDocument.defaultView?.location.pathname ?? ''
+	return channelId !== null && currentPath === `/channels/@me/${channelId}`
 }
 
 function hasCurrentFriendEvidence(target: Element): boolean {
@@ -186,7 +185,7 @@ function collectChronologicalMessageRows(
 	target: Element,
 	assertBeforeDeadline: () => void
 ): { rows: Element[]; hasAdditional: boolean } {
-	const channelId = target.getAttribute('data-list-item-id')?.replace(/^private-channels___/, '')
+	const channelId = discordDirectMessageChannelId(target)
 	if (!channelId) throw conversationError('DISCORD_CONVERSATION_NOT_DM')
 	const containers = MESSAGE_CONTAINER_SELECTORS.flatMap((selector) =>
 		(assertBeforeDeadline(), [...document.querySelectorAll(selector)]).filter(

@@ -4,7 +4,11 @@ import {
 	readDiscordConversation,
 } from './DiscordConversationReader'
 import { sendDiscordDirectMessage } from './DiscordMessageSender'
-import { isDiscordSessionsScanMessage, observeDiscordSessionIndex } from './DiscordSessionIndex'
+import {
+	discordDirectMessageChannelId,
+	isDiscordSessionsScanMessage,
+	observeDiscordSessionIndex,
+} from './DiscordSessionIndex'
 import type { DiscordTargetRegistry } from './types'
 
 type PrivateAccountFingerprint = readonly [
@@ -63,7 +67,7 @@ export function createDiscordConversationContentHandler({
 			invalidate()
 			return false
 		}
-		const channelId = channelIdForTarget(binding.target)
+		const channelId = discordDirectMessageChannelId(binding.target)
 		if (!channelId || currentMessageContainer(document, channelId) !== binding.messageContainer ||
 			currentComposer(document, channelId) !== binding.composer) {
 			invalidate()
@@ -153,7 +157,7 @@ export function createDiscordConversationContentHandler({
 	function installBinding(targetRef: string, conversationNonce: string): void {
 		invalidate()
 		const target = registry.resolveFriend(targetRef)
-		const channelId = target ? channelIdForTarget(target) : null
+		const channelId = target ? discordDirectMessageChannelId(target) : null
 		const messageContainer = channelId ? currentMessageContainer(document, channelId) : null
 		const composer = channelId ? currentComposer(document, channelId) : null
 		const account = indexedAccountFingerprint
@@ -198,10 +202,6 @@ function isDiscordDirectMessagePrepareMessage(value: unknown): value is {
 		request.type === 'DISCORD_DIRECT_MESSAGE_PREPARE_V1' &&
 		typeof request.targetRef === 'string' && /^dm_[A-Za-z0-9_-]{1,124}$/.test(request.targetRef) &&
 		typeof request.conversationNonce === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(request.conversationNonce)
-}
-
-function channelIdForTarget(target: Element): string | null {
-	return /^private-channels___(\d+)$/.exec(target.getAttribute('data-list-item-id') ?? '')?.[1] ?? null
 }
 
 function currentRoute(document: Document): string | null {

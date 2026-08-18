@@ -127,7 +127,7 @@ export function isOneToOneFriendRow(row: Element): boolean {
 	if (!isVisibleDiscordElement(row) || hasGroupOrUnknownIndicator(row)) return false
 	const avatars = renderedDiscordAvatarElements(row)
 	if (avatars.length !== 1 || safeDiscordAvatarUrl(avatars[0] ?? null) === null) return false
-	const channelId = privateChannelId(row)
+	const channelId = discordDirectMessageChannelId(row)
 	return channelId !== null && hasMatchingDirectMessageHref(row, channelId) && hasDirectMessageAccessibility(row)
 }
 
@@ -140,7 +140,7 @@ function hasGroupOrUnknownIndicator(row: Element): boolean {
 	return /(?:^|\W)(?:group|group_dm|groupdm|unknown)(?:\W|$)|群组|群組|群聊|未知/.test(value)
 }
 
-function privateChannelId(row: Element): string | null {
+export function discordDirectMessageChannelId(row: Element): string | null {
 	return /^private-channels(?:-uid_\d+)?___(\d+)$/.exec(
 		row.getAttribute('data-list-item-id') ?? ''
 	)?.[1] ?? null

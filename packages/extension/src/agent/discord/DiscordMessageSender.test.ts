@@ -47,6 +47,16 @@ function valid(overrides: Partial<Parameters<typeof sendDiscordDirectMessage>[0]
 }
 
 describe('sendDiscordDirectMessage', () => {
+	it('accepts the current uid-scoped target only when its route id matches', async () => {
+		const input = valid()
+		input.registry.resolveFriend('dm_friend')!.setAttribute(
+			'data-list-item-id', 'private-channels-uid_22___999'
+		)
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'sent', observedAt: expect.any(String),
+		})
+	})
+
 	it('reports sent only after the bound composer clears and a new exact outgoing message appears', async () => {
 		await expect(sendDiscordDirectMessage(valid())).resolves.toEqual({
 			status: 'sent', observedAt: expect.any(String),

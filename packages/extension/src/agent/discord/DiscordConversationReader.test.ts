@@ -84,6 +84,41 @@ function guardedConversationFixture() {
 }
 
 describe('readDiscordConversation', () => {
+	it('binds a current uid-scoped DM row by the exact route when Discord omits selected attributes', () => {
+		const { window, registry } = indexedConversation()
+		const target = window.document.querySelector('[data-list-item-id="private-channels___999999999"]')!
+		target.setAttribute('data-list-item-id', 'private-channels-uid_22___999999999')
+		target.removeAttribute('aria-current')
+		registry.clear(4)
+		const sessions = observeDiscordSessionIndex(window.document as unknown as Document, {
+			generation: 4,
+			registry,
+		})
+
+		const read = readDiscordConversation(window.document as unknown as Document, {
+			generation: 4,
+			targetRef: sessions.directMessages[0]!.targetRef,
+			limit: 20,
+			maxChars: 8000,
+			registry,
+		})
+
+		expect(read.messages).toHaveLength(20)
+	})
+
+	it('rejects a selected target when its channel id differs from the current DM route', () => {
+		const { window, registry, targetRef } = indexedConversation()
+		;(window as any).happyDOM.setURL('https://discord.com/channels/@me/998')
+
+		expect(() => readDiscordConversation(window.document as unknown as Document, {
+			generation: 4,
+			targetRef,
+			limit: 20,
+			maxChars: 8000,
+			registry,
+		})).toThrowError('DISCORD_CONVERSATION_TARGET_STALE')
+	})
+
 	it('returns the selected visible friend DM newest-first within hard limits and emits chronological text only', () => {
 		vi.useFakeTimers()
 		vi.setSystemTime(new Date('2026-08-17T08:09:10.000Z'))

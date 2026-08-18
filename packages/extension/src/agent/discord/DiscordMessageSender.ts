@@ -1,5 +1,6 @@
 import { isVisibleDiscordElement } from './DiscordDomAdapter'
 import { collectDiscordMessageRowDescendants, discordMessageRowId } from './DiscordConversationReader'
+import { discordDirectMessageChannelId } from './DiscordSessionIndex'
 import type { DiscordSendResult, DiscordTargetRegistry } from './types'
 
 const DEFAULT_OBSERVATION_TIMEOUT_MS = 1_000
@@ -29,7 +30,7 @@ export async function sendDiscordDirectMessage(
 	if (!validAuthorization(input.authorizationToken)) return failed('DISCORD_SEND_AUTHORIZATION_INVALID')
 	const target = input.registry.resolveFriend(input.targetRef)
 	if (!isCurrentDirectMessageTarget(input.document, target)) return failed('DISCORD_SEND_TARGET_STALE')
-	const channelId = directMessageChannelId(target)
+	const channelId = discordDirectMessageChannelId(target)
 	if (!channelId) return failed('DISCORD_SEND_TARGET_STALE')
 	const composer = currentComposer(input.document, channelId)
 	if (!composer) return unknown()
@@ -113,21 +114,13 @@ function validAuthorization(value: string): boolean {
 
 function isCurrentDirectMessageTarget(document: Document, target: Element | null): target is Element {
 	if (!target || target.ownerDocument !== document || !target.isConnected || !isVisibleDiscordElement(target)) return false
-	const channelId = directMessageChannelId(target)
-	if (!channelId || !isCurrent(target)) return false
+	const channelId = discordDirectMessageChannelId(target)
+	if (!channelId) return false
 	try {
 		return document.defaultView?.location.pathname === `/channels/@me/${channelId}`
 	} catch {
 		return false
 	}
-}
-
-function directMessageChannelId(target: Element): string | null {
-	return /^private-channels___(\d+)$/.exec(target.getAttribute('data-list-item-id') ?? '')?.[1] ?? null
-}
-
-function isCurrent(target: Element): boolean {
-	return target.getAttribute('aria-current') === 'page' || target.getAttribute('data-active') === 'true'
 }
 
 function currentComposer(document: Document, channelId: string): HTMLElement | null {
