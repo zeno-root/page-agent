@@ -111,6 +111,24 @@ describe('observeDiscordDocument', () => {
 		})
 	})
 
+	it('uses one rendered decorative Discord CDN avatar when current identity text classes are absent', () => {
+		const window = discordDocument(
+			'https://discord.com/channels/@me/998877',
+			`<section class="panels_v2">
+				<div aria-hidden="true"><span><img aria-hidden="true" class="avatar_v2" src="https://cdn.discordapp.com/avatars/123/current.png"></span></div>
+			</section>
+			<header class="titleWrapper_v2"><h1 class="channelName_v2">Friend</h1></header>`
+		)
+
+		expect(observe(window)).toMatchObject({
+			pageType: 'dm',
+			loginState: 'logged-in',
+			username: null,
+			displayName: null,
+			avatarUrl: 'https://cdn.discordapp.com/avatars/123/current.png',
+		})
+	})
+
 	it('recognizes the settings navigation layer without reading settings content', () => {
 		const window = discordDocument(
 			'https://discord.com/channels/@me',

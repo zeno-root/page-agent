@@ -3,6 +3,7 @@ import {
 	DISCORD_SESSION_SELECTORS,
 	findVisibleDiscordElement,
 	isVisibleDiscordElement,
+	renderedDiscordAvatarElements,
 	safeDiscordAvatarUrl,
 	textFromDiscordElement,
 } from './DiscordDomAdapter'
@@ -110,7 +111,7 @@ function collectDirectMessages(document: Document, registry: DiscordTargetRegist
 		return [{
 			targetRef: registry.registerFriend(row),
 			displayName,
-			avatarUrl: safeDiscordAvatarUrl(renderedFriendAvatars(row)[0] ?? null),
+			avatarUrl: safeDiscordAvatarUrl(renderedDiscordAvatarElements(row)[0] ?? null),
 			lastVisibleMessage: sanitizeSessionText(textFromDiscordElement(
 				row, DISCORD_SESSION_SELECTORS.directMessagePreview, MAX_DM_PREVIEW_LENGTH
 			)),
@@ -124,25 +125,10 @@ function collectDirectMessages(document: Document, registry: DiscordTargetRegist
 
 export function isOneToOneFriendRow(row: Element): boolean {
 	if (!isVisibleDiscordElement(row) || hasGroupOrUnknownIndicator(row)) return false
-	const avatars = renderedFriendAvatars(row)
+	const avatars = renderedDiscordAvatarElements(row)
 	if (avatars.length !== 1 || safeDiscordAvatarUrl(avatars[0] ?? null) === null) return false
 	const channelId = privateChannelId(row)
 	return channelId !== null && hasMatchingDirectMessageHref(row, channelId) && hasDirectMessageAccessibility(row)
-}
-
-function renderedFriendAvatars(row: Element): Element[] {
-	return [...row.querySelectorAll('img[class*="avatar_"]')].filter((avatar) => {
-		if (!avatar.ownerDocument.documentElement.contains(avatar)) return false
-		if (avatar.matches('[hidden], [inert]')) return false
-		if (avatar.parentElement?.closest('[hidden], [inert]')) return false
-		const view = avatar.ownerDocument.defaultView
-		if (!view) return true
-		for (let current: Element | null = avatar; current; current = current.parentElement) {
-			const style = view.getComputedStyle(current)
-			if (style.display === 'none' || style.visibility === 'hidden') return false
-		}
-		return true
-	})
 }
 
 function hasGroupOrUnknownIndicator(row: Element): boolean {

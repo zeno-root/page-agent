@@ -90,9 +90,8 @@ export function observeDiscordDocument(
 	const displayName = identityPanel
 		? textFrom(identityPanel, DISCORD_SELECTORS.displayName)
 		: null
-	const avatarUrl = identityPanel
-		? safeAvatarUrl(findVisible(identityPanel, DISCORD_SELECTORS.avatar))
-		: null
+	const identityAvatars = identityPanel ? renderedDiscordAvatarElements(identityPanel) : []
+	const avatarUrl = identityAvatars.length === 1 ? safeAvatarUrl(identityAvatars[0] ?? null) : null
 	if (pageType !== 'login' && !username && !displayName && !avatarUrl) {
 		return unknownObservation(safeDiscordOrigin(location))
 	}
@@ -157,6 +156,21 @@ export function isVisibleDiscordElement(element: Element): boolean {
 		if (style.display === 'none' || style.visibility === 'hidden') return false
 	}
 	return true
+}
+
+export function renderedDiscordAvatarElements(root: ParentNode): Element[] {
+	return [...root.querySelectorAll('img[class*="avatar_"]')].filter((avatar) => {
+		if (!avatar.ownerDocument.documentElement.contains(avatar)) return false
+		if (avatar.matches('[hidden], [inert]')) return false
+		if (avatar.parentElement?.closest('[hidden], [inert]')) return false
+		const view = avatar.ownerDocument.defaultView
+		if (!view) return true
+		for (let current: Element | null = avatar; current; current = current.parentElement) {
+			const style = view.getComputedStyle(current)
+			if (style.display === 'none' || style.visibility === 'hidden') return false
+		}
+		return true
+	})
 }
 
 function findVisible(root: ParentNode, selectors: SelectorGroup): Element | null {
