@@ -49,7 +49,10 @@ export const DISCORD_SELECTORS = Object.freeze({
 })
 
 export const DISCORD_SESSION_SELECTORS = Object.freeze({
-	directMessageRows: ['[data-list-item-id^="private-channels___"]'] satisfies SelectorGroup,
+	directMessageRows: [
+		'[data-list-item-id^="private-channels___"]',
+		'[data-list-item-id^="private-channels-uid_"]',
+	] satisfies SelectorGroup,
 	channelRows: ['[data-list-item-id^="channels___"]'] satisfies SelectorGroup,
 	rowLabel: ['[class*="name_"]', '[class*="title_"]'] satisfies SelectorGroup,
 	directMessagePreview: ['[class*="subtext_"]'] satisfies SelectorGroup,

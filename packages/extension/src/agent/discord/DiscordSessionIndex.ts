@@ -140,11 +140,16 @@ function hasGroupOrUnknownIndicator(row: Element): boolean {
 }
 
 function privateChannelId(row: Element): string | null {
-	return /^private-channels___(\d+)$/.exec(row.getAttribute('data-list-item-id') ?? '')?.[1] ?? null
+	return /^private-channels(?:-uid_\d+)?___(\d+)$/.exec(
+		row.getAttribute('data-list-item-id') ?? ''
+	)?.[1] ?? null
 }
 
 function hasMatchingDirectMessageHref(row: Element, channelId: string): boolean {
-	const links = [...row.querySelectorAll('a[href]')].filter(isVisibleDiscordElement)
+	const links = [
+		...(row.matches('a[href]') ? [row] : []),
+		...row.querySelectorAll('a[href]'),
+	].filter(isVisibleDiscordElement)
 	return links.some((link) => {
 		try {
 			const url = new URL(link.getAttribute('href') ?? '', row.ownerDocument.location.href)

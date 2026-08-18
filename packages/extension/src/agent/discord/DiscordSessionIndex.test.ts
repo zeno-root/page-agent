@@ -182,6 +182,25 @@ describe('observeDiscordSessionIndex', () => {
 		expect(registry.resolveFriend(snapshot.directMessages[0]!.targetRef)).not.toBeNull()
 	})
 
+	it('indexes current Discord uid-scoped anchor rows without weakening channel-id agreement', () => {
+		const window = discordDocument(`
+			<a data-list-item-id="private-channels-uid_22___100" class="link_v2" aria-label="Direct Message with Alpha" href="https://discord.com/channels/@me/100">
+				<img class="avatar_v2" src="https://cdn.discordapp.com/avatars/2/alpha.png"><span class="name_v2">Alpha</span>
+			</a>
+			<a data-list-item-id="private-channels-uid_22___101" class="link_v2" aria-label="Direct Message with Mismatch" href="https://discord.com/channels/@me/999">
+				<img class="avatar_v2" src="https://cdn.discordapp.com/avatars/2/mismatch.png"><span class="name_v2">Mismatch</span>
+			</a>
+			<a data-list-item-id="private-channels-uid_bad___102" class="link_v2" aria-label="Direct Message with Malformed" href="https://discord.com/channels/@me/102">
+				<img class="avatar_v2" src="https://cdn.discordapp.com/avatars/2/malformed.png"><span class="name_v2">Malformed</span>
+			</a>
+		`)
+		const registry = createDiscordTargetRegistry(createRefFactory())
+		const snapshot = observeDiscordSessionIndex(window.document as unknown as Document, { generation: 5, registry })
+
+		expect(snapshot.directMessages.map((message) => message.displayName)).toEqual(['Alpha'])
+		expect(registry.resolveFriend(snapshot.directMessages[0]!.targetRef)).not.toBeNull()
+	})
+
 	it('redacts URL-like values from every session snapshot text field before the runtime boundary', () => {
 		const window = discordDocument(`
 			<section class="panels_v1"><span class="displayName_v1">ftp://account.example/profile</span><span class="username_v1">custom:account</span></section>
