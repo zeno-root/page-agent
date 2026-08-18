@@ -1,5 +1,7 @@
 import { isTrustedDiscordLocation, observeDiscordDocument } from './DiscordDomAdapter'
 import {
+	currentDiscordComposer,
+	currentDiscordMessageContainer,
 	isDiscordConversationReadMessage,
 	readDiscordConversation,
 } from './DiscordConversationReader'
@@ -68,8 +70,8 @@ export function createDiscordConversationContentHandler({
 			return false
 		}
 		const channelId = discordDirectMessageChannelId(binding.target)
-		if (!channelId || currentMessageContainer(document, channelId) !== binding.messageContainer ||
-			currentComposer(document, channelId) !== binding.composer) {
+		if (!channelId || currentDiscordMessageContainer(document, channelId) !== binding.messageContainer ||
+			currentDiscordComposer(document, channelId, binding.messageContainer) !== binding.composer) {
 			invalidate()
 			return false
 		}
@@ -158,8 +160,10 @@ export function createDiscordConversationContentHandler({
 		invalidate()
 		const target = registry.resolveFriend(targetRef)
 		const channelId = target ? discordDirectMessageChannelId(target) : null
-		const messageContainer = channelId ? currentMessageContainer(document, channelId) : null
-		const composer = channelId ? currentComposer(document, channelId) : null
+		const messageContainer = channelId ? currentDiscordMessageContainer(document, channelId) : null
+		const composer = channelId && messageContainer
+			? currentDiscordComposer(document, channelId, messageContainer)
+			: null
 		const account = indexedAccountFingerprint
 		const route = currentRoute(document)
 		if (!target || !channelId || !messageContainer || !composer || !account || !route) return
@@ -211,19 +215,6 @@ function currentRoute(document: Document): string | null {
 	} catch {
 		return null
 	}
-}
-
-function currentMessageContainer(document: Document, channelId: string): HTMLElement | null {
-	const containers = [...document.querySelectorAll<HTMLElement>('[data-list-id="chat-messages"][data-channel-id]')]
-		.filter((element) => element.isConnected && element.getAttribute('data-channel-id') === channelId)
-	return containers.length === 1 ? containers[0]! : null
-}
-
-function currentComposer(document: Document, channelId: string): HTMLElement | null {
-	const composers = [...document.querySelectorAll<HTMLElement>('[role="textbox"][contenteditable="true"]')]
-		.filter((element) => element.isConnected &&
-			(element.getAttribute('data-channel-id') ?? element.closest('[data-channel-id]')?.getAttribute('data-channel-id')) === channelId)
-	return composers.length === 1 ? composers[0]! : null
 }
 
 function failed(errorCode: string) {

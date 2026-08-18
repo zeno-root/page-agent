@@ -47,6 +47,34 @@ function valid(overrides: Partial<Parameters<typeof sendDiscordDirectMessage>[0]
 }
 
 describe('sendDiscordDirectMessage', () => {
+	it('uses the current main list and Slate composer only when new row channel evidence matches', async () => {
+		for (const [rowChannel, expectedStatus] of [['999', 'sent'], ['998', 'unknown']] as const) {
+			const harness = fixture((composer, document) => {
+				composer.textContent = ''
+				const outgoing = document.createElement('li')
+				outgoing.id = `chat-messages-${rowChannel}-100`
+				outgoing.setAttribute('data-message-direction', 'outgoing')
+				outgoing.innerHTML = '<div class="messageContent_v1">draft reply</div>'
+				document.querySelector('[data-list-id="chat-messages"]')!.append(outgoing)
+			})
+			const container = harness.document.querySelector('[data-list-id="chat-messages"]')!
+			container.removeAttribute('data-channel-id')
+			container.setAttribute('role', 'list')
+			harness.composer.removeAttribute('data-channel-id')
+			harness.composer.setAttribute('data-slate-editor', 'true')
+			harness.composer.parentElement!.removeAttribute('data-channel-id')
+			const main = harness.document.createElement('main')
+			harness.document.body.append(main)
+			main.append(harness.composer.parentElement!, container)
+
+			const result = await sendDiscordDirectMessage({
+				...harness, targetRef: 'dm_friend', conversationNonce: 'conversation_1',
+				message: 'draft reply', authorizationToken: 'authorization_1', observationTimeoutMs: 10,
+			})
+			expect(result.status).toBe(expectedStatus)
+		}
+	})
+
 	it('accepts the current uid-scoped target only when its route id matches', async () => {
 		const input = valid()
 		input.registry.resolveFriend('dm_friend')!.setAttribute(

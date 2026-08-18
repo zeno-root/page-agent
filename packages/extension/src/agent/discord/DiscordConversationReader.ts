@@ -14,8 +14,11 @@ const REQUIRED_MAX_CHARS = 8_000
 const MAX_DISPLAY_LABEL_LENGTH = 128
 const NODE_SCAN_SLACK = 1_024
 const OMITTED_VISIBLE_ENTRY = '[Unsupported visible message omitted]'
-const MESSAGE_ROW_SELECTORS = ['[data-list-item-id^="chat-messages___"]', '[id^="chat-messages-"]']
-const MESSAGE_CONTAINER_SELECTORS = ['[data-list-id="chat-messages"][data-channel-id]']
+const MESSAGE_ROW_SELECTORS = [
+	'li[data-list-item-id^="chat-messages___"]',
+	'li[id^="chat-messages-"]',
+]
+const MESSAGE_CONTAINER_SELECTORS = ['[data-list-id="chat-messages"]']
 const MESSAGE_TEXT_SELECTORS = ['[class*="messageContent_"]', '[data-slate-editor="true"]']
 const MESSAGE_SENDER_SELECTORS = [
 	'[class*="headerText_"] [class*="username_"]',
@@ -187,22 +190,21 @@ function collectChronologicalMessageRows(
 ): { rows: Element[]; hasAdditional: boolean } {
 	const channelId = discordDirectMessageChannelId(target)
 	if (!channelId) throw conversationError('DISCORD_CONVERSATION_NOT_DM')
-	const containers = MESSAGE_CONTAINER_SELECTORS.flatMap((selector) =>
-		(assertBeforeDeadline(), [...document.querySelectorAll(selector)]).filter(
-			(container) =>
-				isVisibleDiscordElement(container) &&
-				!container.closest('[role="dialog"]') &&
-				container.getAttribute('data-channel-id') === channelId
-		)
-	)
-	if (containers.length !== 1) throw conversationError('DISCORD_CONVERSATION_UNSUPPORTED')
-	const orderedRows = collectDiscordMessageRowDescendants(containers[0]!, assertBeforeDeadline)
+	assertBeforeDeadline()
+	const container = currentDiscordMessageContainer(document, channelId)
+	if (!container) throw conversationError('DISCORD_CONVERSATION_UNSUPPORTED')
+	const orderedRows = collectDiscordMessageRowDescendants(container, assertBeforeDeadline)
 		.filter((row) => (assertBeforeDeadline(), isVisibleDiscordElement(row)))
 	let previousMessageId = ''
 	for (const row of orderedRows) {
 		assertBeforeDeadline()
 		const messageId = discordMessageRowId(row)
-		if (!messageId || (previousMessageId && compareDecimalIds(messageId, previousMessageId) <= 0)) {
+		const rowChannelId = discordMessageRowChannelId(row)
+		if (
+			!messageId ||
+			(!container.hasAttribute('data-channel-id') && rowChannelId !== channelId) ||
+			(previousMessageId && compareDecimalIds(messageId, previousMessageId) <= 0)
+		) {
 			throw conversationError('DISCORD_CONVERSATION_UNSUPPORTED')
 		}
 		previousMessageId = messageId
@@ -238,8 +240,49 @@ function chronologicalTimestamp(row: Element): number | null {
 
 export function discordMessageRowId(row: Element): string | null {
 	const id = row.getAttribute('data-list-item-id') ?? row.id
-	const match = /(?:chat-messages___|chat-messages-)(\d+)$/.exec(id)
-	return match?.[1] ?? null
+	const legacy = /^chat-messages___(\d+)$/.exec(id)
+	if (legacy) return legacy[1] ?? null
+	return /^chat-messages-\d+-(\d+)$/.exec(id)?.[1] ?? null
+}
+
+export function discordMessageRowChannelId(row: Element): string | null {
+	const id = row.getAttribute('data-list-item-id') ?? row.id
+	return /^chat-messages-(\d+)-\d+$/.exec(id)?.[1] ?? null
+}
+
+export function currentDiscordMessageContainer(document: Document, channelId: string): HTMLElement | null {
+	const containers = MESSAGE_CONTAINER_SELECTORS.flatMap((selector) =>
+		[...document.querySelectorAll<HTMLElement>(selector)].filter((container) => {
+			if (!isVisibleDiscordElement(container) || container.closest('[role="dialog"]')) return false
+			if (container.getAttribute('data-channel-id') === channelId) return true
+			if (
+				container.hasAttribute('data-channel-id') || container.tagName !== 'OL' ||
+				container.getAttribute('role') !== 'list' || container.closest('main') === null
+			) return false
+			return collectDiscordMessageRowDescendants(container).every(
+				(row) => discordMessageRowChannelId(row) === channelId
+			)
+		})
+	)
+	return containers.length === 1 ? containers[0]! : null
+}
+
+export function currentDiscordComposer(
+	document: Document,
+	channelId: string,
+	messageContainer: HTMLElement
+): HTMLElement | null {
+	const currentMain = messageContainer.closest('main')
+	const composers = [...document.querySelectorAll<HTMLElement>('[role="textbox"][contenteditable="true"]')]
+		.filter((composer) => isVisibleDiscordElement(composer) && !composer.closest('[role="dialog"]'))
+		.filter((composer) => {
+			const declaredChannel = composer.getAttribute('data-channel-id') ??
+				composer.closest('[data-channel-id]')?.getAttribute('data-channel-id')
+			if (declaredChannel !== null && declaredChannel !== undefined) return declaredChannel === channelId
+			return !messageContainer.hasAttribute('data-channel-id') && currentMain !== null &&
+				composer.getAttribute('data-slate-editor') === 'true' && composer.closest('main') === currentMain
+		})
+	return composers.length === 1 ? composers[0]! : null
 }
 
 function compareDecimalIds(left: string, right: string): number {

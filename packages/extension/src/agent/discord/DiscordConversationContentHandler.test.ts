@@ -41,6 +41,29 @@ function read(
 }
 
 describe('Discord conversation content responder', () => {
+	it('keeps prepare bound on the current main message list and Slate composer without channel attributes', () => {
+		const { handler, window } = fixture()
+		const container = window.document.querySelector('[data-list-id="chat-messages"]')!
+		const composer = window.document.querySelector('[role="textbox"]')!
+		container.removeAttribute('data-channel-id')
+		container.setAttribute('role', 'list')
+		container.querySelector('li')!.removeAttribute('data-list-item-id')
+		container.querySelector('li')!.id = 'chat-messages-999-1'
+		composer.removeAttribute('data-channel-id')
+		composer.setAttribute('data-slate-editor', 'true')
+		composer.parentElement!.removeAttribute('data-channel-id')
+		const main = window.document.createElement('main')
+		window.document.body.append(main)
+		main.append(composer.parentElement!, container)
+
+		const targetRef = index(handler)
+		const snapshot = read(handler, targetRef) as any
+		expect(handler({
+			type: 'DISCORD_DIRECT_MESSAGE_PREPARE_V1', targetRef,
+			conversationNonce: snapshot.conversationNonce,
+		})).toEqual({ targetSummary: 'Direct message with Alpha' })
+	})
+
 	it('keeps prepare bound after reading a current uid-scoped Discord DM row', () => {
 		const { handler, window } = fixture()
 		window.document.querySelector('[data-list-item-id="private-channels___999"]')!

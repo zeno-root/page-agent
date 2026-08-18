@@ -1,5 +1,10 @@
 import { isVisibleDiscordElement } from './DiscordDomAdapter'
-import { collectDiscordMessageRowDescendants, discordMessageRowId } from './DiscordConversationReader'
+import {
+	collectDiscordMessageRowDescendants,
+	currentDiscordComposer,
+	currentDiscordMessageContainer,
+	discordMessageRowId,
+} from './DiscordConversationReader'
 import { discordDirectMessageChannelId } from './DiscordSessionIndex'
 import type { DiscordSendResult, DiscordTargetRegistry } from './types'
 
@@ -124,14 +129,8 @@ function isCurrentDirectMessageTarget(document: Document, target: Element | null
 }
 
 function currentComposer(document: Document, channelId: string): HTMLElement | null {
-	const composers = [...document.querySelectorAll<HTMLElement>('[role="textbox"][contenteditable="true"]')]
-		.filter((candidate) => isVisibleDiscordElement(candidate) && candidate.isConnected)
-		.filter((candidate) => composerChannelId(candidate) === channelId)
-	return composers.length === 1 ? composers[0]! : null
-}
-
-function composerChannelId(composer: Element): string | null {
-	return composer.getAttribute('data-channel-id') ?? composer.closest('[data-channel-id]')?.getAttribute('data-channel-id') ?? null
+	const container = currentDiscordMessageContainer(document, channelId)
+	return container ? currentDiscordComposer(document, channelId, container) : null
 }
 
 async function observeOutcome(
@@ -250,11 +249,7 @@ function hasNewExactOutgoingMessage(
 }
 
 function currentConversationContainer(document: Document, channelId: string): HTMLElement | null {
-	const containers = [...document.querySelectorAll<HTMLElement>('[data-list-id="chat-messages"][data-channel-id]')].filter((container) =>
-		container.getAttribute('data-channel-id') === channelId &&
-		!container.closest('[role="dialog"]') && isVisibleDiscordElement(container)
-	)
-	return containers.length === 1 ? containers[0]! : null
+	return currentDiscordMessageContainer(document, channelId)
 }
 
 function messageRows(container: HTMLElement): HTMLElement[] {

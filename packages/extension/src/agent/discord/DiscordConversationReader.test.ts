@@ -106,6 +106,31 @@ describe('readDiscordConversation', () => {
 		expect(read.messages).toHaveLength(20)
 	})
 
+	it('reads the current route-bound main message list when Discord omits the container channel id', () => {
+		const { window, registry, targetRef } = indexedConversation()
+		const container = window.document.querySelector('[data-list-id="chat-messages"]')!
+		container.removeAttribute('data-channel-id')
+		container.setAttribute('role', 'list')
+		const main = window.document.createElement('main')
+		container.replaceWith(main)
+		main.append(container)
+		for (const row of container.querySelectorAll('[data-list-item-id^="chat-messages___"]')) {
+			const messageId = row.getAttribute('data-list-item-id')!.split('___').at(-1)!
+			row.removeAttribute('data-list-item-id')
+			row.id = `chat-messages-999999999-${messageId}`
+		}
+
+		const read = readDiscordConversation(window.document as unknown as Document, {
+			generation: 4, targetRef, limit: 20, maxChars: 8000, registry,
+		})
+
+		expect(read.messages).toHaveLength(20)
+		container.firstElementChild!.id = 'chat-messages-998-1'
+		expect(() => readDiscordConversation(window.document as unknown as Document, {
+			generation: 4, targetRef, limit: 20, maxChars: 8000, registry,
+		})).toThrowError('DISCORD_CONVERSATION_UNSUPPORTED')
+	})
+
 	it('rejects a selected target when its channel id differs from the current DM route', () => {
 		const { window, registry, targetRef } = indexedConversation()
 		;(window as any).happyDOM.setURL('https://discord.com/channels/@me/998')
