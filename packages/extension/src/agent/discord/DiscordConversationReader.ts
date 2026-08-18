@@ -2,12 +2,15 @@ import {
 	DISCORD_SELECTORS,
 	findVisibleDiscordElement,
 	isVisibleDiscordElement,
-	safeDiscordAvatarUrl,
 	textFromDiscordElement,
 } from './DiscordDomAdapter'
 import type { DiscordConversationSnapshot, DiscordTargetRegistry } from './types'
 import { containsUrlLikeText, redactUrlLikeText } from './DiscordUrlPolicy'
-import { discordDirectMessageChannelId, isOneToOneFriendRow } from './DiscordSessionIndex'
+import {
+	discordDirectMessageChannelId,
+	discordDirectMessageAvatarUrl,
+	isOneToOneFriendRow,
+} from './DiscordSessionIndex'
 
 const REQUIRED_LIMIT = 20
 const REQUIRED_MAX_CHARS = 8_000
@@ -168,7 +171,7 @@ function friendSummary(target: Element): DiscordConversationSnapshot['friend'] |
 	if (containsUrlLikeText(displayName)) throw conversationError('DISCORD_CONVERSATION_UNSUPPORTED')
 	return {
 		displayName,
-		avatarUrl: safeDiscordAvatarUrl(findVisibleDiscordElement(target, DISCORD_SELECTORS.avatar)),
+		avatarUrl: discordDirectMessageAvatarUrl(target),
 	}
 }
 

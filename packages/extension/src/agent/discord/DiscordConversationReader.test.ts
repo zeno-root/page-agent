@@ -131,6 +131,28 @@ describe('readDiscordConversation', () => {
 		})).toThrowError('DISCORD_CONVERSATION_UNSUPPORTED')
 	})
 
+	it('keeps the indexed friend avatar when Discord marks the rendered image decorative', () => {
+		const window = conversationFixture()
+		const avatar = window.document.querySelector('img.avatar_v1')!
+		avatar.setAttribute('aria-hidden', 'true')
+		const registry = createDiscordTargetRegistry(createRefFactory())
+		const sessions = observeDiscordSessionIndex(window.document as unknown as Document, {
+			generation: 4,
+			registry,
+		})
+
+		const read = readDiscordConversation(window.document as unknown as Document, {
+			generation: 4,
+			targetRef: sessions.directMessages[0]!.targetRef,
+			limit: 20,
+			maxChars: 8000,
+			registry,
+		})
+
+		expect(sessions.directMessages[0]!.avatarUrl).toBe('https://cdn.discordapp.com/avatars/2/alpha.png')
+		expect(read.friend.avatarUrl).toBe(sessions.directMessages[0]!.avatarUrl)
+	})
+
 	it('rejects a selected target when its channel id differs from the current DM route', () => {
 		const { window, registry, targetRef } = indexedConversation()
 		;(window as any).happyDOM.setURL('https://discord.com/channels/@me/998')

@@ -111,7 +111,7 @@ function collectDirectMessages(document: Document, registry: DiscordTargetRegist
 		return [{
 			targetRef: registry.registerFriend(row),
 			displayName,
-			avatarUrl: safeDiscordAvatarUrl(renderedDiscordAvatarElements(row)[0] ?? null),
+			avatarUrl: discordDirectMessageAvatarUrl(row),
 			lastVisibleMessage: sanitizeSessionText(textFromDiscordElement(
 				row, DISCORD_SESSION_SELECTORS.directMessagePreview, MAX_DM_PREVIEW_LENGTH
 			)),
@@ -121,6 +121,10 @@ function collectDirectMessages(document: Document, registry: DiscordTargetRegist
 			unread: hasUnreadState(row),
 		}]
 	})
+}
+
+export function discordDirectMessageAvatarUrl(row: Element): string | null {
+	return safeDiscordAvatarUrl(renderedDiscordAvatarElements(row)[0] ?? null)
 }
 
 export function isOneToOneFriendRow(row: Element): boolean {
