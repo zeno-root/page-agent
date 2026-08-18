@@ -201,13 +201,13 @@ describe('observeDiscordSessionIndex', () => {
 		expect(registry.resolveFriend(snapshot.directMessages[0]!.targetRef)).not.toBeNull()
 	})
 
-	it('accepts a rendered decorative avatar while rejecting an avatar hidden by its wrapper', () => {
+	it('accepts a rendered aria-hidden decorative wrapper while rejecting a visually hidden wrapper', () => {
 		const window = discordDocument(`
 			<a data-list-item-id="private-channels-uid_22___100" class="link_v2" aria-label="Direct Message with Alpha" href="https://discord.com/channels/@me/100">
-				<div role="img"><img aria-hidden="true" class="avatar_v2" src="https://cdn.discordapp.com/avatars/2/alpha.png"></div><span class="name_v2">Alpha</span>
+				<div aria-hidden="true"><span><img aria-hidden="true" class="avatar_v2" src="https://cdn.discordapp.com/avatars/2/alpha.png"></span></div><span class="name_v2">Alpha</span>
 			</a>
 			<a data-list-item-id="private-channels-uid_22___101" class="link_v2" aria-label="Direct Message with Hidden" href="https://discord.com/channels/@me/101">
-				<div aria-hidden="true"><img class="avatar_v2" src="https://cdn.discordapp.com/avatars/2/hidden.png"></div><span class="name_v2">Hidden</span>
+				<div hidden><img class="avatar_v2" src="https://cdn.discordapp.com/avatars/2/hidden.png"></div><span class="name_v2">Hidden</span>
 			</a>
 		`)
 		const registry = createDiscordTargetRegistry(createRefFactory())

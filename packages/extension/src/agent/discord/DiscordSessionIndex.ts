@@ -134,7 +134,7 @@ function renderedFriendAvatars(row: Element): Element[] {
 	return [...row.querySelectorAll('img[class*="avatar_"]')].filter((avatar) => {
 		if (!avatar.ownerDocument.documentElement.contains(avatar)) return false
 		if (avatar.matches('[hidden], [inert]')) return false
-		if (avatar.parentElement?.closest('[hidden], [aria-hidden="true"], [inert]')) return false
+		if (avatar.parentElement?.closest('[hidden], [inert]')) return false
 		const view = avatar.ownerDocument.defaultView
 		if (!view) return true
 		for (let current: Element | null = avatar; current; current = current.parentElement) {
