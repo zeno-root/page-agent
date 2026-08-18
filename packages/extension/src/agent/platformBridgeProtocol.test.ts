@@ -41,6 +41,7 @@ describe('platform bridge v2 protocol', () => {
 			'discordSessionsV1',
 			'discordConversationV1',
 			'discordMessageSendV1',
+			'discordConfirmV1',
 		]))
 	})
 

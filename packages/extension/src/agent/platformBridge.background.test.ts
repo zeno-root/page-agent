@@ -32,7 +32,7 @@ describe('platform bridge background handshake', () => {
 			bridgeSessionId: 'session-01',
 			capabilities: [
 				'execute', 'stop', 'taskStatus', 'appearance',
-				'discordSessionsV1', 'discordConversationV1', 'discordMessageSendV1',
+				'discordSessionsV1', 'discordConversationV1', 'discordMessageSendV1', 'discordConfirmV1',
 			],
 		})
 		expect(executeScript).toHaveBeenNthCalledWith(1, {

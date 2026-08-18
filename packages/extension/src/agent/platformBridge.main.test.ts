@@ -89,4 +89,77 @@ describe('main world platform bridge v2', () => {
 		expect(clearTimeout).toHaveBeenCalledTimes(1)
 		factory.dispose()
 	})
+
+	it('routes Discord session scans and conversation reads through the bound v2 session', async () => {
+		const windowRef = new FakeWindow()
+		const factory = installPlatformBridgeMain(windowRef as unknown as Window, 'https://dev.indofun.ai', {
+			setTimeout: vi.fn(() => 1),
+			clearTimeout: vi.fn(),
+		})
+		const session = factory.bindSession({ bridgeSessionId: 'session-1', clientInstanceId: 'client-1' })
+
+		const sessionsPromise = session.scanDiscordSessions({
+			connectionId: 'oauth-1', tabId: 42, generation: 7,
+		})
+		const sessionsRequest = windowRef.posted.at(-1) as Record<string, any>
+		expect(sessionsRequest).toMatchObject({
+			action: 'scanDiscordSessions',
+			payload: { connectionId: 'oauth-1', tabId: 42, generation: 7 },
+		})
+		windowRef.emit({
+			channel: 'PAGE_AGENT_EXT_V2_RESPONSE', protocolVersion: 2,
+			bridgeSessionId: 'session-1', requestId: sessionsRequest.requestId,
+			operationId: sessionsRequest.operationId, action: 'result',
+			payload: { generation: 7, directMessages: [], channels: [] },
+		})
+		await expect(sessionsPromise).resolves.toMatchObject({ generation: 7 })
+
+		const conversationPromise = session.readDiscordConversation({
+			tabId: 42, targetRef: 'dm_opaque', generation: 8, limit: 20, maxChars: 8000,
+		})
+		const conversationRequest = windowRef.posted.at(-1) as Record<string, any>
+		expect(conversationRequest).toMatchObject({
+			action: 'readDiscordConversation',
+			payload: { tabId: 42, targetRef: 'dm_opaque', generation: 8, limit: 20, maxChars: 8000 },
+		})
+		windowRef.emit({
+			channel: 'PAGE_AGENT_EXT_V2_RESPONSE', protocolVersion: 2,
+			bridgeSessionId: 'session-1', requestId: conversationRequest.requestId,
+			operationId: conversationRequest.operationId, action: 'result',
+			payload: { generation: 8, targetRef: 'dm_opaque', messages: [] },
+		})
+		await expect(conversationPromise).resolves.toMatchObject({ targetRef: 'dm_opaque' })
+
+		const preparePromise = session.prepareDiscordMessage({
+			tabId: 42, targetRef: 'dm_opaque', conversationNonce: 'nonce_1', generation: 9,
+			draft: 'exact draft',
+		})
+		const prepareRequest = windowRef.posted.at(-1) as Record<string, any>
+		expect(prepareRequest).toMatchObject({
+			action: 'prepareDiscordMessage',
+			payload: { tabId: 42, targetRef: 'dm_opaque', conversationNonce: 'nonce_1', generation: 9, draft: 'exact draft' },
+		})
+		windowRef.emit({
+			channel: 'PAGE_AGENT_EXT_V2_RESPONSE', protocolVersion: 2,
+			bridgeSessionId: 'session-1', requestId: prepareRequest.requestId,
+			operationId: prepareRequest.operationId, action: 'result',
+			payload: { draft: 'exact draft', confirmation: { id: 'confirmation-1', content: 'exact draft', expiresAt: 12345 } },
+		})
+		await expect(preparePromise).resolves.toMatchObject({ draft: 'exact draft' })
+
+		const resolvePromise = session.resolveDiscordMessageConfirmation({
+			confirmationId: 'confirmation-1', decision: 'approve', generation: 10,
+		})
+		const resolveRequest = windowRef.posted.at(-1) as Record<string, any>
+		expect(resolveRequest).toMatchObject({
+			action: 'resolveDiscordMessageConfirmation',
+			payload: { confirmationId: 'confirmation-1', decision: 'approve', generation: 10 },
+		})
+		windowRef.emit({
+			channel: 'PAGE_AGENT_EXT_V2_RESPONSE', protocolVersion: 2,
+			bridgeSessionId: 'session-1', requestId: resolveRequest.requestId,
+			operationId: resolveRequest.operationId, action: 'result', payload: { status: 'sent' },
+		})
+		await expect(resolvePromise).resolves.toEqual({ status: 'sent' })
+	})
 })

@@ -6,6 +6,7 @@ export const PLATFORM_CAPABILITIES = Object.freeze([
 	'discordSessionsV1',
 	'discordConversationV1',
 	'discordMessageSendV1',
+	'discordConfirmV1',
 ] as const)
 
 export interface DiscordSessionsRequest {

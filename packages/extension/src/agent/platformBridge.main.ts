@@ -156,6 +156,18 @@ export function installPlatformBridgeMain(
 				setAppearance(appearance: unknown) {
 					return request('setAppearance', `bridge-appearance-${++operationSequence}`, { appearance })
 				},
+				scanDiscordSessions(payload: unknown) {
+					return request('scanDiscordSessions', `discord-sessions-${++operationSequence}`, payload)
+				},
+				readDiscordConversation(payload: unknown) {
+					return request('readDiscordConversation', `discord-conversation-${++operationSequence}`, payload)
+				},
+				prepareDiscordMessage(payload: unknown) {
+					return request('prepareDiscordMessage', `discord-prepare-${++operationSequence}`, payload)
+				},
+				resolveDiscordMessageConfirmation(payload: unknown) {
+					return request('resolveDiscordMessageConfirmation', `discord-resolve-${++operationSequence}`, payload)
+				},
 				dispose() {
 					if (sessionDisposed) return
 					sessionDisposed = true
