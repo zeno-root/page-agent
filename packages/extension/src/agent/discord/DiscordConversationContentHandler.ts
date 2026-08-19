@@ -161,6 +161,7 @@ export function createDiscordConversationContentHandler({
 			...message,
 			document,
 			registry,
+			accountNames: new Set(frozenBinding.account.filter((value): value is string => Boolean(value))),
 			validateCurrentBinding: () => lifecycleEpoch === frozenLifecycleEpoch
 				? bindingError(frozenBinding)
 				: 'DISCORD_SEND_CONVERSATION_STALE',

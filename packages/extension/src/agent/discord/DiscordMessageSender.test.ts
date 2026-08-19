@@ -27,6 +27,7 @@ function fixture(onEnter: (composer: HTMLElement, document: Document) => void = 
 		document: window.document as unknown as Document,
 		registry,
 		composer,
+		accountNames: new Set(['Visible Account']),
 		validateCurrentBinding: () => null,
 	}
 }
@@ -447,6 +448,29 @@ describe('sendDiscordDirectMessage', () => {
 			await vi.runAllTimersAsync()
 			vi.useRealTimers()
 		}
+	})
+
+	it('uses the frozen account identity to classify a real Discord outgoing row without synthetic direction attributes', async () => {
+		const harness = fixture((composer, document) => {
+			composer.textContent = ''
+			const row = document.createElement('li')
+			row.id = 'chat-messages-999-100'
+			row.innerHTML = '<span class="username_v1">Visible Account</span><div class="messageContent_v1">draft reply</div>'
+			document.querySelector('[data-list-id="chat-messages"]')!.append(row)
+		})
+		const input = {
+			...harness,
+			targetRef: 'dm_friend',
+			conversationNonce: 'conversation_1',
+			message: 'draft reply',
+			authorizationToken: 'authorization_1',
+			observationTimeoutMs: 10,
+			accountNames: new Set(['Visible Account']),
+		}
+
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'sent', observedAt: expect.any(String),
+		})
 	})
 
 	it('refuses to overwrite a visible pre-existing composer draft', async () => {

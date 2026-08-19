@@ -301,7 +301,7 @@ function readVisibleMessage(
 	maxTextChars: number,
 	assertBeforeDeadline: () => void
 ): { overLimit: true } | { overLimit: false; message: DiscordConversationSnapshot['messages'][number] } | null {
-	const direction = messageDirection(row, accountNames)
+	const direction = discordMessageDirection(row, accountNames)
 	if (!direction) return null
 	const senderDisplayName = textFromDiscordElement(
 		row,
@@ -321,7 +321,7 @@ function readVisibleMessage(
 	return { overLimit: false, message: { direction, senderDisplayName, visibleTime, text: OMITTED_VISIBLE_ENTRY } }
 }
 
-function messageDirection(
+export function discordMessageDirection(
 	row: Element,
 	accountNames: ReadonlySet<string>
 ): 'incoming' | 'outgoing' | null {

@@ -3,6 +3,7 @@ import {
 	collectDiscordMessageRowDescendants,
 	currentDiscordComposer,
 	currentDiscordMessageContainer,
+	discordMessageDirection,
 	discordMessageRowId,
 } from './DiscordConversationReader'
 import { discordDirectMessageChannelId } from './DiscordSessionIndex'
@@ -29,6 +30,7 @@ export interface DiscordDirectMessageSendInput {
 	message: string
 	authorizationToken: string
 	registry: DiscordTargetRegistry
+	accountNames: ReadonlySet<string>
 	validateCurrentBinding: () => DiscordSendBindingError | null
 	/** Test-only override; production callers use the bounded default. */
 	observationTimeoutMs?: number
@@ -88,7 +90,10 @@ export async function sendDiscordDirectMessage(
 	composer.dispatchEvent(new view.KeyboardEvent('keydown', {
 		key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, composed: true,
 	}))
-	return observeOutcome(input.document, composer, channelId, input.message, messagesBefore, input.observationTimeoutMs)
+	return observeOutcome(
+		input.document, composer, channelId, input.message, messagesBefore,
+		input.accountNames, input.observationTimeoutMs
+	)
 }
 
 function isEmptyComposerText(value: string | null): boolean {
@@ -227,13 +232,16 @@ async function observeOutcome(
 	channelId: string,
 	message: string,
 	messagesBefore: MessageRowSnapshot,
+	accountNames: ReadonlySet<string>,
 	timeoutMs: number | undefined
 ): Promise<DiscordSendResult> {
 	const timeout = boundedTimeout(timeoutMs)
 	const classify = (): DiscordSendResult | null => {
 		if (!composer.isConnected || !isCurrentComposer(document, composer, channelId)) return unknown()
 		if (deterministicRejection(composer, channelId)) return failed('DISCORD_SEND_REJECTED')
-		if (isEmptyComposerText(composer.textContent) && hasNewExactOutgoingMessage(document, channelId, message, messagesBefore)) {
+		if (isEmptyComposerText(composer.textContent) && hasNewExactOutgoingMessage(
+			document, channelId, message, messagesBefore, accountNames
+		)) {
 			return { status: 'sent', observedAt: new Date().toISOString() }
 		}
 		return null
@@ -314,7 +322,8 @@ function hasNewExactOutgoingMessage(
 	document: Document,
 	channelId: string,
 	message: string,
-	before: MessageRowSnapshot
+	before: MessageRowSnapshot,
+	accountNames: ReadonlySet<string>
 ): boolean {
 	const container = currentConversationContainer(document, channelId)
 	if (!before.provable || !container || container !== before.container) return false
@@ -325,7 +334,7 @@ function hasNewExactOutgoingMessage(
 		// match; it cannot prove that this Enter produced a new outgoing message.
 		if (before.elements.has(row)) continue
 		if (!isVisibleDiscordElement(row)) continue
-		if (!isOutgoingRow(row)) continue
+		if (discordMessageDirection(row, accountNames) !== 'outgoing') continue
 		const stableId = stableMessageRowId(row)
 		if (stableId === null || before.stableIds.has(stableId) ||
 			(before.maxStableId !== null && !strictlyAfter(stableId, before.maxStableId))) continue
@@ -342,10 +351,6 @@ function currentConversationContainer(document: Document, channelId: string): HT
 
 function messageRows(container: HTMLElement): HTMLElement[] {
 	return collectDiscordMessageRowDescendants(container) as HTMLElement[]
-}
-
-function isOutgoingRow(row: HTMLElement): boolean {
-	return row.getAttribute('data-message-direction') === 'outgoing' || row.getAttribute('data-is-self') === 'true'
 }
 
 function stableMessageRowId(row: HTMLElement): string | null {
