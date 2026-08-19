@@ -349,6 +349,40 @@ describe('sendDiscordDirectMessage', () => {
 		expect(input.composer.textContent).toBe('my unsent draft')
 	})
 
+	it('treats Discord\'s sole U+FEFF Slate placeholder as an empty composer', async () => {
+		const harness = fixture((composer, document) => {
+			composer.textContent = '\uFEFF'
+			const outgoing = document.createElement('li')
+			outgoing.setAttribute('data-message-direction', 'outgoing')
+			outgoing.setAttribute('data-list-item-id', 'chat-messages___100')
+			outgoing.innerHTML = '<div class="messageContent_v1">draft reply</div>'
+			document.querySelector('[data-list-id="chat-messages"]')!.append(outgoing)
+		})
+		const input = {
+			...harness,
+			targetRef: 'dm_friend',
+			conversationNonce: 'conversation_1',
+			message: 'draft reply',
+			authorizationToken: 'authorization_1',
+			observationTimeoutMs: 10,
+		}
+		input.composer.textContent = '\uFEFF'
+
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'sent', observedAt: expect.any(String),
+		})
+	})
+
+	it('does not ignore U+FEFF when it accompanies a real composer draft', async () => {
+		const input = valid()
+		input.composer.textContent = `\uFEFFmy unsent draft`
+
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'failed', errorCode: 'DISCORD_SEND_COMPOSER_NOT_EMPTY',
+		})
+		expect(input.composer.textContent).toBe(`\uFEFFmy unsent draft`)
+	})
+
 	it('fails closed before input for stale, non-friend, malformed, or unsafe targets', async () => {
 		const stale = valid()
 		await expect(sendDiscordDirectMessage({ ...stale, targetRef: 'dm_missing' })).resolves.toEqual({

@@ -43,7 +43,7 @@ export async function sendDiscordDirectMessage(
 	if (!view) return unknown()
 	// Never replace a user's draft. A non-empty textbox is a deterministic local
 	// refusal, rather than a best-effort attempt to restore the draft later.
-	if (composer.textContent !== '') return failed('DISCORD_SEND_COMPOSER_NOT_EMPTY')
+	if (!isEmptyComposerText(composer.textContent)) return failed('DISCORD_SEND_COMPOSER_NOT_EMPTY')
 	const messagesBefore = snapshotMessageRows(input.document, channelId)
 	if (!messagesBefore.provable) return unknown()
 
@@ -73,6 +73,10 @@ export async function sendDiscordDirectMessage(
 		key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, composed: true,
 	}))
 	return observeOutcome(input.document, composer, channelId, input.message, messagesBefore, input.observationTimeoutMs)
+}
+
+function isEmptyComposerText(value: string | null): boolean {
+	return value === '' || value === '\uFEFF'
 }
 
 function inputEvent(view: Window, type: 'beforeinput' | 'input', data: string, cancelable: boolean): Event {
@@ -145,7 +149,7 @@ async function observeOutcome(
 	const classify = (): DiscordSendResult | null => {
 		if (!composer.isConnected || !isCurrentComposer(document, composer, channelId)) return unknown()
 		if (deterministicRejection(composer, channelId)) return failed('DISCORD_SEND_REJECTED')
-		if (composer.textContent === '' && hasNewExactOutgoingMessage(document, channelId, message, messagesBefore)) {
+		if (isEmptyComposerText(composer.textContent) && hasNewExactOutgoingMessage(document, channelId, message, messagesBefore)) {
 			return { status: 'sent', observedAt: new Date().toISOString() }
 		}
 		return null
