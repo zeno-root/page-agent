@@ -152,6 +152,50 @@ describe('Discord conversation content responder', () => {
 		})).toEqual({ status: 'sent', observedAt: expect.any(String) })
 	})
 
+	it('never presses Enter when the visible account changes during async input commit', async () => {
+		const { handler, window } = fixture()
+		const targetRef = index(handler)
+		const snapshot = read(handler, targetRef) as any
+		const composer = window.document.querySelector('[role="textbox"]') as unknown as HTMLElement
+		let enterCount = 0
+		composer.addEventListener('beforeinput', (event) => {
+			event.preventDefault()
+			queueMicrotask(() => {
+				window.document.querySelector('.panels_v1 .username_v1')!.textContent = 'other.account'
+				composer.textContent = 'exact draft'
+			})
+		})
+		composer.addEventListener('keydown', () => { enterCount += 1 })
+
+		expect(await handler({
+			type: 'DISCORD_DIRECT_MESSAGE_SEND_V1', targetRef, conversationNonce: snapshot.conversationNonce,
+			message: 'exact draft', authorizationToken: 'authorization_1',
+		})).toEqual({ status: 'failed', errorCode: 'DISCORD_SEND_ACCOUNT_CHANGED' })
+		expect(enterCount).toBe(0)
+	})
+
+	it('never presses Enter after pagehide invalidates an in-flight send binding', async () => {
+		const { handler, window } = fixture()
+		const targetRef = index(handler)
+		const snapshot = read(handler, targetRef) as any
+		const composer = window.document.querySelector('[role="textbox"]') as unknown as HTMLElement
+		let enterCount = 0
+		composer.addEventListener('beforeinput', (event) => {
+			event.preventDefault()
+			queueMicrotask(() => {
+				window.dispatchEvent(new window.Event('pagehide'))
+				composer.textContent = 'exact draft'
+			})
+		})
+		composer.addEventListener('keydown', () => { enterCount += 1 })
+
+		expect(await handler({
+			type: 'DISCORD_DIRECT_MESSAGE_SEND_V1', targetRef, conversationNonce: snapshot.conversationNonce,
+			message: 'exact draft', authorizationToken: 'authorization_1',
+		})).toEqual({ status: 'failed', errorCode: 'DISCORD_SEND_CONVERSATION_STALE' })
+		expect(enterCount).toBe(0)
+	})
+
 	it('links a real indexed DOM target to redacted text only', () => {
 		const { handler } = fixture()
 		const snapshot = handler({ type: 'DISCORD_SESSIONS_SCAN_V1', generation: 3 }) as any

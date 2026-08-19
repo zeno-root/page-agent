@@ -23,7 +23,12 @@ function fixture(onEnter: (composer: HTMLElement, document: Document) => void = 
 		registerFriend: () => 'dm_other',
 		clear: () => {},
 	}
-	return { document: window.document as unknown as Document, registry, composer }
+	return {
+		document: window.document as unknown as Document,
+		registry,
+		composer,
+		validateCurrentBinding: () => null,
+	}
 }
 
 function valid(overrides: Partial<Parameters<typeof sendDiscordDirectMessage>[0]> = {}) {
@@ -112,6 +117,114 @@ describe('sendDiscordDirectMessage', () => {
 		input.composer.addEventListener('keydown', () => { enterCount += 1 })
 		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
 			status: 'failed', errorCode: 'DISCORD_SEND_INPUT_FAILED',
+		})
+		expect(enterCount).toBe(0)
+		expect(input.composer.textContent).toBe('')
+	})
+
+	it('continues only when a synchronous write is cleared and framework state recommits the exact body', async () => {
+		const input = valid()
+		let enterCount = 0
+		input.composer.addEventListener('beforeinput', (event) => {
+			event.preventDefault()
+			input.composer.textContent = input.message
+			setTimeout(() => { input.composer.textContent = input.message }, 0)
+		})
+		input.composer.addEventListener('keydown', () => { enterCount += 1 })
+
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'sent', observedAt: expect.any(String),
+		})
+		expect(enterCount).toBe(1)
+	})
+
+	it('waits for cancelled beforeinput to commit the exact body in the bounded settle window', async () => {
+		const input = valid()
+		input.composer.textContent = '\uFEFF'
+		let enterCount = 0
+		input.composer.addEventListener('beforeinput', (event) => {
+			event.preventDefault()
+			setTimeout(() => { input.composer.textContent = input.message }, 0)
+		})
+		input.composer.addEventListener('keydown', () => { enterCount += 1 })
+
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'sent', observedAt: expect.any(String),
+		})
+		expect(enterCount).toBe(1)
+	})
+
+	it('does not fallback or press Enter when async beforeinput commits a different body', async () => {
+		const input = valid()
+		let enterCount = 0
+		let execCount = 0
+		Object.defineProperty(input.document, 'execCommand', { value: () => { execCount += 1; return true } })
+		input.composer.addEventListener('beforeinput', (event) => {
+			event.preventDefault()
+			setTimeout(() => { input.composer.textContent = 'different body' }, 0)
+		})
+		input.composer.addEventListener('keydown', () => { enterCount += 1 })
+
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'failed', errorCode: 'DISCORD_SEND_INPUT_FAILED',
+		})
+		expect(enterCount).toBe(0)
+		expect(execCount).toBe(0)
+	})
+
+	it('never presses Enter when trusted user input occurs during the settle window', async () => {
+		const input = valid()
+		let enterCount = 0
+		input.composer.addEventListener('beforeinput', (event) => {
+			event.preventDefault()
+			setTimeout(() => {
+				const userInput = new input.document.defaultView!.Event('input', { bubbles: true })
+				Object.defineProperty(userInput, 'isTrusted', { value: true })
+				input.composer.dispatchEvent(userInput)
+				input.composer.textContent = input.message
+			}, 0)
+		})
+		input.composer.addEventListener('keydown', () => { enterCount += 1 })
+
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'failed', errorCode: 'DISCORD_SEND_INPUT_FAILED',
+		})
+		expect(enterCount).toBe(0)
+	})
+
+	it('never presses Enter when the Discord route changes during async Slate commit', async () => {
+		const input = valid()
+		let enterCount = 0
+		input.composer.addEventListener('beforeinput', (event) => {
+			event.preventDefault()
+			queueMicrotask(() => {
+				input.document.defaultView!.history.pushState({}, '', '/channels/@me/998')
+				input.composer.textContent = 'draft reply'
+			})
+		})
+		input.composer.addEventListener('keydown', () => { enterCount += 1 })
+
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'failed', errorCode: 'DISCORD_SEND_TARGET_STALE',
+		})
+		expect(enterCount).toBe(0)
+	})
+
+	it('never presses Enter when the composer is remounted during async input commit', async () => {
+		const input = valid()
+		let enterCount = 0
+		input.composer.addEventListener('beforeinput', (event) => {
+			event.preventDefault()
+			queueMicrotask(() => {
+				const replacement = input.composer.cloneNode(false)
+				input.composer.replaceWith(replacement)
+				input.composer.textContent = input.message
+			})
+		})
+		input.composer.addEventListener('keydown', () => { enterCount += 1 })
+
+		await expect(sendDiscordDirectMessage(input)).resolves.toEqual({
+			status: 'failed', errorCode: 'DISCORD_SEND_TARGET_STALE',
 		})
 		expect(enterCount).toBe(0)
 	})

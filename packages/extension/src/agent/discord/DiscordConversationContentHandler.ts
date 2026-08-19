@@ -54,28 +54,41 @@ export function createDiscordConversationContentHandler({
 	let indexedAccountFingerprint: PrivateAccountFingerprint | null = null
 	let currentConversation: ConversationBinding | null = null
 	let bindingObserver: MutationObserver | null = null
-	const invalidate = () => {
+	let lifecycleEpoch = 0
+	const clearBinding = () => {
 		currentConversation = null
 		bindingObserver?.disconnect()
 		bindingObserver = null
 	}
+	const invalidate = () => {
+		lifecycleEpoch += 1
+		clearBinding()
+	}
 	const validateBinding = (): boolean => {
 		const binding = currentConversation
 		if (!binding) return false
-		if (currentRoute(document) !== binding.route || !binding.target.isConnected ||
-			!binding.messageContainer.isConnected || !binding.composer.isConnected ||
-			registry.resolveFriend(binding.targetRef) !== binding.target ||
-			!sameDiscordAccount(binding.account, observeDiscordDocument(document, location))) {
-			invalidate()
-			return false
-		}
-		const channelId = discordDirectMessageChannelId(binding.target)
-		if (!channelId || currentDiscordMessageContainer(document, channelId) !== binding.messageContainer ||
-			currentDiscordComposer(document, channelId, binding.messageContainer) !== binding.composer) {
+		if (bindingError(binding)) {
 			invalidate()
 			return false
 		}
 		return true
+	}
+	const bindingError = (binding: ConversationBinding):
+		'DISCORD_SEND_ACCOUNT_CHANGED' | 'DISCORD_SEND_CONVERSATION_STALE' | null => {
+		if (!sameDiscordAccount(binding.account, observeDiscordDocument(document, location))) {
+			return 'DISCORD_SEND_ACCOUNT_CHANGED'
+		}
+		if (currentRoute(document) !== binding.route || !binding.target.isConnected ||
+			!binding.messageContainer.isConnected || !binding.composer.isConnected ||
+			registry.resolveFriend(binding.targetRef) !== binding.target) {
+			return 'DISCORD_SEND_CONVERSATION_STALE'
+		}
+		const channelId = discordDirectMessageChannelId(binding.target)
+		if (!channelId || currentDiscordMessageContainer(document, channelId) !== binding.messageContainer ||
+			currentDiscordComposer(document, channelId, binding.messageContainer) !== binding.composer) {
+			return 'DISCORD_SEND_CONVERSATION_STALE'
+		}
+		return null
 	}
 	const lifecycleInvalidate = () => invalidate()
 	const window = document.defaultView
@@ -141,8 +154,17 @@ export function createDiscordConversationContentHandler({
 			currentConversation.conversationNonce !== message.conversationNonce || !validateBinding()) {
 			return failed('DISCORD_SEND_CONVERSATION_STALE')
 		}
-		invalidate()
-		return sendDiscordDirectMessage({ ...message, document, registry })
+		const frozenBinding = currentConversation
+		const frozenLifecycleEpoch = lifecycleEpoch
+		clearBinding()
+		return sendDiscordDirectMessage({
+			...message,
+			document,
+			registry,
+			validateCurrentBinding: () => lifecycleEpoch === frozenLifecycleEpoch
+				? bindingError(frozenBinding)
+				: 'DISCORD_SEND_CONVERSATION_STALE',
+		})
 	}) as DiscordConversationContentHandler
 	handler.dispose = () => {
 		invalidate()

@@ -9,8 +9,18 @@ import { discordDirectMessageChannelId } from './DiscordSessionIndex'
 import type { DiscordSendResult, DiscordTargetRegistry } from './types'
 
 const DEFAULT_OBSERVATION_TIMEOUT_MS = 1_000
+const COMPOSER_COMMIT_TIMEOUT_MS = 100
 const MAX_MESSAGE_LENGTH = 2_000
 const MAX_AUTHORIZATION_TOKEN_LENGTH = 256
+const TRUSTED_COMPOSER_INPUT_EVENTS = [
+	'beforeinput', 'input', 'paste', 'drop', 'compositionstart', 'compositionupdate',
+	'compositionend', 'keydown',
+] as const
+
+type DiscordSendBindingError =
+	| 'DISCORD_SEND_ACCOUNT_CHANGED'
+	| 'DISCORD_SEND_CONVERSATION_STALE'
+	| 'DISCORD_SEND_TARGET_STALE'
 
 export interface DiscordDirectMessageSendInput {
 	document: Document
@@ -19,6 +29,7 @@ export interface DiscordDirectMessageSendInput {
 	message: string
 	authorizationToken: string
 	registry: DiscordTargetRegistry
+	validateCurrentBinding: () => DiscordSendBindingError | null
 	/** Test-only override; production callers use the bounded default. */
 	observationTimeoutMs?: number
 }
@@ -33,6 +44,8 @@ export async function sendDiscordDirectMessage(
 ): Promise<DiscordSendResult> {
 	if (!validInput(input)) return failed('DISCORD_SEND_MESSAGE_INVALID')
 	if (!validAuthorization(input.authorizationToken)) return failed('DISCORD_SEND_AUTHORIZATION_INVALID')
+	const initialBindingError = input.validateCurrentBinding()
+	if (initialBindingError) return failed(initialBindingError)
 	const target = input.registry.resolveFriend(input.targetRef)
 	if (!isCurrentDirectMessageTarget(input.document, target)) return failed('DISCORD_SEND_TARGET_STALE')
 	const channelId = discordDirectMessageChannelId(target)
@@ -50,11 +63,12 @@ export async function sendDiscordDirectMessage(
 	composer.focus()
 	const beforeInputAccepted = composer.dispatchEvent(inputEvent(view, 'beforeinput', input.message, true))
 	if (!beforeInputAccepted) {
-		// The composer was empty before this attempt. Clear only text that the
-		// cancelled event inserted synchronously; never proceed to another input
-		// primitive after cancellation.
+		// A direct synchronous write is not proof that Slate accepted the input.
+		// Clear it, then accept only an exact framework recommit observed inside
+		// the bounded settle window while every frozen binding remains current.
 		if (composer.textContent === input.message) composer.textContent = ''
-		return failed('DISCORD_SEND_INPUT_FAILED')
+		const commit = await waitForExactComposerCommit(input, target, composer, channelId)
+		if (commit) return failed(commit)
 	}
 	if (beforeInputAccepted) {
 		// Match page-controller's contenteditable strategy: synthetic Slate/React
@@ -67,7 +81,9 @@ export async function sendDiscordDirectMessage(
 	}
 	// Do not press Enter after a framework, extension, or page mutation changed
 	// what is in the composer. This is deliberately conservative.
-	if (!composer.isConnected || !isCurrentComposer(input.document, composer, channelId) || composer.textContent !== input.message) return unknown()
+	const finalBindingError = currentSendBindingError(input, target, composer, channelId)
+	if (finalBindingError) return failed(finalBindingError)
+	if (composer.textContent !== input.message) return unknown()
 
 	composer.dispatchEvent(new view.KeyboardEvent('keydown', {
 		key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, composed: true,
@@ -77,6 +93,73 @@ export async function sendDiscordDirectMessage(
 
 function isEmptyComposerText(value: string | null): boolean {
 	return value === '' || value === '\uFEFF'
+}
+
+async function waitForExactComposerCommit(
+	input: DiscordDirectMessageSendInput,
+	target: Element,
+	composer: HTMLElement,
+	channelId: string
+): Promise<DiscordSendBindingError | 'DISCORD_SEND_INPUT_FAILED' | null> {
+	const inspect = (): DiscordSendBindingError | 'DISCORD_SEND_INPUT_FAILED' | 'ready' | null => {
+		const bindingError = currentSendBindingError(input, target, composer, channelId)
+		if (bindingError) return bindingError
+		if (composer.textContent === input.message) return 'ready'
+		if (!isEmptyComposerText(composer.textContent)) return 'DISCORD_SEND_INPUT_FAILED'
+		return null
+	}
+	const immediate = inspect()
+	if (immediate) return immediate === 'ready' ? null : immediate
+	const Observer = input.document.defaultView?.MutationObserver
+	if (!Observer) return 'DISCORD_SEND_INPUT_FAILED'
+	return new Promise((resolve) => {
+		let settled = false
+		let observer: MutationObserver | null = null
+		let timer: ReturnType<typeof setTimeout> | null = null
+		const rejectTrustedInput = (event: Event) => {
+			if (event.isTrusted) finish('DISCORD_SEND_INPUT_FAILED')
+		}
+		const removeTrustedInputGuards = () => {
+			for (const type of TRUSTED_COMPOSER_INPUT_EVENTS) {
+				composer.removeEventListener(type, rejectTrustedInput, true)
+			}
+		}
+		const finish = (result: DiscordSendBindingError | 'DISCORD_SEND_INPUT_FAILED' | 'ready') => {
+			if (settled) return
+			settled = true
+			observer?.disconnect()
+			if (timer !== null) clearTimeout(timer)
+			removeTrustedInputGuards()
+			resolve(result === 'ready' ? null : result)
+		}
+		const check = () => {
+			const result = inspect()
+			if (result) finish(result)
+		}
+		for (const type of TRUSTED_COMPOSER_INPUT_EVENTS) {
+			composer.addEventListener(type, rejectTrustedInput, true)
+		}
+		observer = new Observer(check)
+		observer.observe(composer, { childList: true, subtree: true, characterData: true })
+		timer = setTimeout(
+			() => finish(inspect() ?? 'DISCORD_SEND_INPUT_FAILED'),
+			COMPOSER_COMMIT_TIMEOUT_MS
+		)
+		queueMicrotask(check)
+	})
+}
+
+function currentSendBindingError(
+	input: DiscordDirectMessageSendInput,
+	target: Element,
+	composer: HTMLElement,
+	channelId: string
+): DiscordSendBindingError | null {
+	const bindingError = input.validateCurrentBinding()
+	if (bindingError) return bindingError
+	if (!isCurrentDirectMessageTarget(input.document, target) || !composer.isConnected ||
+		!isCurrentComposer(input.document, composer, channelId)) return 'DISCORD_SEND_TARGET_STALE'
+	return null
 }
 
 function inputEvent(view: Window, type: 'beforeinput' | 'input', data: string, cancelable: boolean): Event {
@@ -113,6 +196,7 @@ function validInput(input: DiscordDirectMessageSendInput): boolean {
 		/^[A-Za-z0-9_-]{1,128}$/.test(input.conversationNonce) &&
 		typeof input.message === 'string' && input.message.length > 0 &&
 		input.message.length <= MAX_MESSAGE_LENGTH && !/[\u0000-\u001f\u007f-\u009f]/.test(input.message)
+		&& typeof input.validateCurrentBinding === 'function'
 	)
 }
 
