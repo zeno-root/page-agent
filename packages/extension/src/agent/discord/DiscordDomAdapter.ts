@@ -21,6 +21,7 @@ export const DISCORD_SELECTORS = Object.freeze({
 		'[class*="displayName_"]',
 		'[class*="globalName_"]',
 		'[class*="nameTag_"] [class*="name_"]',
+		'[class*="panelTitleContainer_"] [class*="title_"]',
 	] satisfies SelectorGroup,
 	avatar: [
 		'[class*="avatarWrapper_"] img[class*="avatar_"]',

@@ -129,6 +129,29 @@ describe('observeDiscordDocument', () => {
 		})
 	})
 
+	it('reads the current Discord account title from the 2026 account panel structure', () => {
+		const window = discordDocument(
+			'https://discord.com/channels/@me/998877',
+			`<section class="panels_37e49">
+				<div class="accountPopoutButtonWrapper_37e49">
+					<div class="nameTag_37e49">
+						<div class="panelTitleContainer_37e49">
+							<div class="text-md-medium title_b6c092"> Visible Account </div>
+						</div>
+					</div>
+					<button class="avatarWrapper_v2"><img class="avatar_v2" src="https://cdn.discordapp.com/avatars/123/current.png"></button>
+				</div>
+			</section>
+			<header class="titleWrapper_v2"><h1 class="channelName_v2">Friend</h1></header>`
+		)
+
+		expect(observe(window)).toMatchObject({
+			pageType: 'dm',
+			loginState: 'logged-in',
+			displayName: 'Visible Account',
+		})
+	})
+
 	it('recognizes the settings navigation layer without reading settings content', () => {
 		const window = discordDocument(
 			'https://discord.com/channels/@me',
