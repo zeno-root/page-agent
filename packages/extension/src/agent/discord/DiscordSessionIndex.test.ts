@@ -239,6 +239,20 @@ describe('observeDiscordSessionIndex', () => {
 		for (const value of textFields) if (value !== null) expect(containsUrlLikeText(value)).toBe(false)
 	})
 
+	it('keeps the opaque target reference stable across scans while the same friend row remains mounted', () => {
+		const window = sessionFixture()
+		const createRef = createRefFactory()
+		const registry = createDiscordTargetRegistry(createRef)
+		const document = window.document as unknown as Document
+
+		const first = observeDiscordSessionIndex(document, { generation: 1, registry })
+		const second = observeDiscordSessionIndex(document, { generation: 2, registry })
+
+		expect(first.directMessages[0]?.targetRef).toBe('dm_opaque_1')
+		expect(second.directMessages[0]?.targetRef).toBe(first.directMessages[0]?.targetRef)
+		expect(registry.resolveFriend(second.directMessages[0]!.targetRef)).not.toBeNull()
+	})
+
 	it('clears prior opaque targets when generation changes and rejects rows removed from the document', () => {
 		const window = sessionFixture()
 		const createRef = createRefFactory()

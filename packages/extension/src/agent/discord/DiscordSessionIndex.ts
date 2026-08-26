@@ -21,6 +21,13 @@ const MAX_DM_PREVIEW_LENGTH = 256
 
 export function createDiscordTargetRegistry(createRef: () => string): DiscordTargetRegistry {
 	let targets = new Map<string, { element: Element; kind: 'friend' | 'unknown' }>()
+	const mountedTargetRefs = new WeakMap<Element, string>()
+	const registerTarget = (element: Element, kind: 'friend' | 'unknown') => {
+		const ref = mountedTargetRefs.get(element) ?? `dm_${createOpaqueSuffix(createRef)}`
+		mountedTargetRefs.set(element, ref)
+		targets.set(ref, { element, kind })
+		return ref
+	}
 	return {
 		generation: -1,
 		resolve(targetRef) {
@@ -33,15 +40,11 @@ export function createDiscordTargetRegistry(createRef: () => string): DiscordTar
 		},
 		register(element) {
 			if (!isVisibleDiscordElement(element)) throw new Error('DISCORD_TARGET_NOT_VISIBLE')
-			const ref = `dm_${createOpaqueSuffix(createRef)}`
-			targets.set(ref, { element, kind: 'unknown' })
-			return ref
+			return registerTarget(element, 'unknown')
 		},
 		registerFriend(element) {
 			if (!isOneToOneFriendRow(element)) throw new Error('DISCORD_TARGET_NOT_FRIEND')
-			const ref = `dm_${createOpaqueSuffix(createRef)}`
-			targets.set(ref, { element, kind: 'friend' })
-			return ref
+			return registerTarget(element, 'friend')
 		},
 		clear(nextGeneration) {
 			targets = new Map()
