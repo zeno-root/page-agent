@@ -137,7 +137,9 @@ export function HistoryList({
 
 						{/* Content */}
 						<div className="flex-1 min-w-0">
-							<p className="text-xs font-medium truncate">{session.task}</p>
+							<p className="text-xs font-medium truncate">
+								{session.requiresReentry ? '任务内容未保存（请重新输入）' : session.task}
+							</p>
 							<div className="flex items-center mt-0.5">
 								<p className="text-[10px] text-muted-foreground">
 									{timeAgo(session.createdAt)} · {session.history.length} 步
@@ -146,9 +148,10 @@ export function HistoryList({
 									<button
 										type="button"
 										onClick={(e) => handleRerun(e, session.task)}
+										disabled={session.requiresReentry}
 										className="p-0.5 text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
-										title="重新运行任务"
-										aria-label={`重新运行历史任务：${session.task}`}
+										title={session.requiresReentry ? '任务内容未保存，请重新输入' : '重新运行任务'}
+										aria-label={session.requiresReentry ? '任务内容未保存，请重新输入' : `重新运行历史任务：${session.task}`}
 									>
 										<RotateCcw className="size-3" />
 									</button>

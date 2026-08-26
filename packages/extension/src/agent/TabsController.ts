@@ -22,6 +22,7 @@ function sendMessage(message: {
  */
 export class TabsController {
 	currentTabId: number | null = null
+	private fixedTargetTabId: number | null = null
 
 	private disposed = false
 	private port?: chrome.runtime.Port
@@ -34,9 +35,10 @@ export class TabsController {
 	private tabGroupId: number | null = null
 	private experimentalIncludeAllTabs = false
 	private task: string = ''
+	private assertTargetCurrent: (() => Promise<void>) | null = null
 
 	async init(task: string, options: TabsInitOptions = {}) {
-		const { includeInitialTab = true, experimentalIncludeAllTabs = false } = options
+		const { includeInitialTab = true, experimentalIncludeAllTabs = false, targetTabId } = options
 		debug('init', task, options)
 
 		if (this.disposed) {
@@ -56,6 +58,35 @@ export class TabsController {
 		this.initialTabId = null
 		this.experimentalIncludeAllTabs = experimentalIncludeAllTabs
 		this.task = task
+		this.fixedTargetTabId = Number.isInteger(targetTabId) ? Number(targetTabId) : null
+		this.assertTargetCurrent = typeof options.assertTargetCurrent === 'function'
+			? options.assertTargetCurrent
+			: null
+
+		if (this.fixedTargetTabId !== null) {
+			const target = await sendMessage({
+				type: 'TAB_CONTROL', action: 'get_tab_info', payload: { tabId: this.fixedTargetTabId },
+			})
+			if (
+				target?.id !== this.fixedTargetTabId || !Number.isInteger(target?.windowId) ||
+				!isContentScriptAllowed(target?.url)
+			) throw targetChangedError()
+			this.initialTabId = this.fixedTargetTabId
+			this.windowId = target.windowId
+			this.addTab({
+				id: this.fixedTargetTabId,
+				windowId: target.windowId,
+				isInitial: true,
+				url: target.url,
+				title: target.title,
+				status: target.status,
+			})
+			this.currentTabId = this.fixedTargetTabId
+			this.connectTabEvents()
+			await this.createTabGroup([this.fixedTargetTabId])
+			await this.updateCurrentTabId(this.fixedTargetTabId)
+			return
+		}
 
 		const activeTabResult = await sendMessage({
 			type: 'TAB_CONTROL',
@@ -125,6 +156,7 @@ export class TabsController {
 	}
 
 	async openNewTab(url: string): Promise<string> {
+		if (this.fixedTargetTabId !== null) throw targetChangedError()
 		debug('openNewTab', url)
 
 		const result = await sendMessage({
@@ -163,6 +195,9 @@ export class TabsController {
 
 	async switchToTab(tabId: number): Promise<string> {
 		debug('switchToTab', tabId)
+		if (this.fixedTargetTabId !== null && tabId !== this.fixedTargetTabId) {
+			throw targetChangedError()
+		}
 
 		const targetTab = this.tabs.find((t) => t.id === tabId)
 		if (!targetTab) {
@@ -176,6 +211,7 @@ export class TabsController {
 
 	async closeTab(tabId: number): Promise<string> {
 		debug('closeTab', tabId)
+		if (this.fixedTargetTabId !== null) throw targetChangedError()
 
 		const targetTab = this.tabs.find((t) => t.id === tabId)
 		if (!targetTab) {
@@ -236,6 +272,9 @@ export class TabsController {
 
 	async activateTab(tabId: number): Promise<string> {
 		debug('activateTab', tabId)
+		if (this.fixedTargetTabId !== null && tabId !== this.fixedTargetTabId) {
+			throw targetChangedError()
+		}
 		this.assertTrackedTab(tabId)
 
 		const result = await sendMessage({
@@ -310,16 +349,26 @@ export class TabsController {
 	async captureVisibleTab(): Promise<string> {
 		if (!this.windowId) throw new Error('TabsController not initialized.')
 		debug('captureVisibleTab', this.windowId)
+		if (this.fixedTargetTabId !== null) {
+			await this.assertTargetCurrent?.()
+			await this.activateTab(this.fixedTargetTabId)
+			await this.assertTargetCurrent?.()
+		}
 
 		const result = await sendMessage({
 			type: 'TAB_CONTROL',
 			action: 'capture_visible_tab',
-			payload: { windowId: this.windowId },
+			payload: {
+				windowId: this.windowId,
+				...(this.fixedTargetTabId !== null ? { tabId: this.fixedTargetTabId } : {}),
+			},
 		})
 
 		if (!result?.success) {
+			if (result?.error === 'DISCORD_TARGET_CHANGED') throw targetChangedError()
 			throw new Error(`Failed to capture visible tab: ${result?.error}`)
 		}
+		if (this.fixedTargetTabId !== null) await this.assertTargetCurrent?.()
 
 		const dataUrl = String(result.dataUrl || '')
 		const preview = dataUrl.length > 140 ? `${dataUrl.slice(0, 140)}...` : dataUrl
@@ -375,7 +424,7 @@ export class TabsController {
 		return this.tabs.some((tab) => tab.id === tabId) ? tabId : null
 	}
 
-	async getTabInfo(tabId: number): Promise<{ title: string; url: string }> {
+	async getTabInfo(tabId: number): Promise<{ title: string; url: string; id?: number; windowId?: number }> {
 		// use cached tab info if available
 		const tabMeta = this.tabs.find((t) => t.id === tabId)
 		if (tabMeta && tabMeta.url && tabMeta.title) {
@@ -560,6 +609,8 @@ export class TabsController {
 export interface TabsInitOptions {
 	includeInitialTab?: boolean
 	experimentalIncludeAllTabs?: boolean
+	targetTabId?: number
+	assertTargetCurrent?: () => Promise<void>
 }
 
 export type TabAction =
@@ -580,11 +631,18 @@ export type TabAction =
 
 interface TabMeta {
 	id: number
+	windowId?: number
 	isInitial: boolean
 	isCurrent?: boolean
 	url?: string
 	title?: string
 	status?: 'loading' | 'unloaded' | 'complete'
+}
+
+function targetChangedError(): Error & { code: string } {
+	const error = new Error('DISCORD_TARGET_CHANGED') as Error & { code: string }
+	error.code = 'DISCORD_TARGET_CHANGED'
+	return error
 }
 
 const TAB_GROUP_COLORS = ['blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan'] as const

@@ -363,3 +363,67 @@ describe.concurrent('PageAgentCore lifecycle', () => {
 		})
 	})
 })
+
+describe('PageAgentCore sensitive telemetry redaction', () => {
+	it('never copies a redacted Discord tool body into activity, history, or raw payloads', async () => {
+		const secret = 'private message body'
+		const fetchMock = createFetchMock()
+			.mockResolvedValueOnce(agentResponse({
+				evaluation_previous_goal: `send ${secret}`,
+				memory: secret,
+				next_goal: secret,
+				action: { input_text: { index: 4, text: secret } },
+			}))
+			.mockResolvedValueOnce(doneResponse('finished safely'))
+		const pageController = Object.assign(createPageController(), {
+			inputText: vi.fn(async () => ({ success: true, message: 'confirmed text entered' })),
+			sanitizeToolTelemetry: (_name: string, input: any) => ({
+				input: { ...input, text: '[redacted Discord content: 20 characters]' },
+				redacted: true,
+			}),
+		}) as unknown as PageController
+		const agent = createAgent(fetchMock, { pageController })
+		const activities: unknown[] = []
+		const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+		agent.addEventListener('activity', (event) => activities.push((event as CustomEvent).detail))
+
+		const result = await agent.execute('send a private message')
+
+		expect(JSON.stringify(result.history)).not.toContain(secret)
+		expect(JSON.stringify(activities)).not.toContain(secret)
+		expect(JSON.stringify(logSpy.mock.calls)).not.toContain(secret)
+		const mutationStep = result.history.find((event) => event.type === 'step') as any
+		expect(mutationStep.rawRequest).toBeUndefined()
+		expect(mutationStep.rawResponse).toBeUndefined()
+		logSpy.mockRestore()
+	})
+
+	it('revokes a controller confirmation wait before awaiting stop completion', async () => {
+		let settleWait!: () => void
+		const wait = new Promise<string>((resolve) => {
+			settleWait = () => resolve('PAGE_AGENT_CONFIRMATION_EXPIRED')
+		})
+		const pageController = Object.assign(createPageController(), {
+			revokePendingTask: vi.fn(settleWait),
+		}) as unknown as PageController
+		const fetchMock = createFetchMock().mockResolvedValueOnce(
+			agentResponse({ action: { confirmation_wait: {} } })
+		)
+		const agent = createAgent(fetchMock, {
+			pageController,
+			customTools: {
+				confirmation_wait: tool({
+					description: 'wait for confirmation',
+					inputSchema: z.object({}),
+					execute: async () => wait,
+				}),
+			},
+		})
+		const started = onceActivity(agent, (detail) => isExecutingTool(detail, 'confirmation_wait'))
+		const task = agent.execute('wait for confirmation')
+		await started
+		await expect(agent.stop()).resolves.toBeUndefined()
+		await expect(task).resolves.toMatchObject({ success: false, data: 'Task aborted' })
+		expect((pageController as any).revokePendingTask).toHaveBeenCalledWith(agent.taskId)
+	})
+})

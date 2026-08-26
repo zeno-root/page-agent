@@ -16,4 +16,20 @@ describe('extension manifest permissions', () => {
 		expect(wxtConfigSource).not.toContain("'history'")
 		expect(wxtConfigSource).not.toContain("'downloads'")
 	})
+
+	it('allows external messages only from the exact approved AIGC platform origins', () => {
+		for (const match of [
+			'http://localhost:4800/*',
+			'http://127.0.0.1:4800/*',
+			'https://dev.indofun.ai/*',
+			'https://beta.indofun.ai/*',
+			'https://indofun.ai/*',
+			'https://www.indofun.ai/*',
+		]) {
+			expect(wxtConfigSource).toContain(`'${match}'`)
+		}
+		expect(wxtConfigSource).not.toContain("externally_connectable: {\n\t\t\tmatches: ['http://localhost/*']")
+		expect(wxtConfigSource).not.toContain('*://*.indofun.ai/*')
+		expect(wxtConfigSource).not.toContain("externally_connectable: {\n\t\t\tmatches: ['<all_urls>']")
+	})
 })

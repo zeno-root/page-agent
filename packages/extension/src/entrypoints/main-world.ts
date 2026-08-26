@@ -1,11 +1,23 @@
 import type { AgentActivity, AgentStatus, ExecutionResult, HistoricalEvent } from '@page-agent/core'
 
+import { buildPageAgentExecuteConfig, createDiscordBridgeApi } from '@/agent/pageBridgeAuth'
+import { installPlatformBridgeMain } from '@/agent/platformBridge.main'
+
 export type Execute = (task: string, config: ExecuteConfig) => Promise<ExecutionResult>
+
+export interface PlatformAppearanceConfig {
+	themeMode?: 'dark' | 'light' | 'system'
+	resolvedTheme?: 'dark' | 'light'
+	tokensVersion?: string
+	tokens?: { brand?: string; brand2?: string; accent?: string }
+}
 
 export interface ExecuteConfig {
 	baseURL: string
 	model: string
 	apiKey?: string
+	discordConnectionId?: string | null
+	targetTabId?: number
 
 	/**
 	 * Global system-level instructions for the agent.
@@ -25,11 +37,17 @@ export interface ExecuteConfig {
 	onStatusChange?: (status: AgentStatus) => void
 	onActivity?: (activity: AgentActivity) => void
 	onHistoryUpdate?: (history: HistoricalEvent[]) => void
+	appearance?: PlatformAppearanceConfig
 }
 
 export default defineUnlistedScript(() => {
-	let _lastId = 0
 	const targetOrigin = pageMessageTargetOrigin()
+	if ((window as any).__PAGE_AGENT_MAIN_WORLD_V2_INSTALLED__ === true) {
+		installPlatformBridgeMain(window, targetOrigin)
+		return
+	}
+	;(window as any).__PAGE_AGENT_MAIN_WORLD_V2_INSTALLED__ = true
+	let _lastId = 0
 	function getId() {
 		_lastId += 1
 		return _lastId
@@ -94,20 +112,27 @@ export default defineUnlistedScript(() => {
 				action: 'execute',
 				payload: {
 					task,
-					config: {
-						baseURL: config.baseURL,
-						model: config.model,
-						apiKey: config.apiKey,
-						systemInstruction: config.systemInstruction,
-						includeInitialTab: config.includeInitialTab,
-						experimentalIncludeAllTabs: config.experimentalIncludeAllTabs,
-					},
+					config: buildPageAgentExecuteConfig(config as unknown as Record<string, any>),
 				},
 			},
 			targetOrigin
 		)
 
 		return promise
+	}
+
+	const setAppearance = async (appearance: PlatformAppearanceConfig) => {
+		const id = getId()
+
+		window.postMessage(
+			{
+				channel: 'PAGE_AGENT_EXT_REQUEST',
+				id,
+				action: 'setAppearance',
+				payload: { appearance },
+			},
+			targetOrigin
+		)
 	}
 
 	const stop = () => {
@@ -123,12 +148,23 @@ export default defineUnlistedScript(() => {
 		)
 	}
 
+	const discordBridge = createDiscordBridgeApi(window, targetOrigin, getId)
+
 	;(window as any).PAGE_AGENT_EXT_VERSION = __VERSION__
 	;(window as any).PAGE_AGENT_EXT = {
 		version: __VERSION__,
+		capabilities: ['execute', 'stop', 'appearance', ...discordBridge.capabilities],
 		execute,
 		stop,
+		setAppearance,
+		scanDiscordTabs: discordBridge.scanDiscordTabs,
+		getDiscordTabSnapshot: discordBridge.getDiscordTabSnapshot,
+		selectDiscordTarget: discordBridge.selectDiscordTarget,
+		clearDiscordTarget: discordBridge.clearDiscordTarget,
+		confirmDiscordAction: discordBridge.confirmDiscordAction,
+		rejectDiscordAction: discordBridge.rejectDiscordAction,
 	}
+	installPlatformBridgeMain(window, targetOrigin)
 })
 
 function pageMessageTargetOrigin(): string {

@@ -103,6 +103,77 @@ describe('TabsController', () => {
 		expect(set).toHaveBeenLastCalledWith({ currentTabId: 8 })
 	})
 
+	it('tracks only a frozen cross-window target and rejects switching away from it', async () => {
+		const { sendMessage } = installChromeMock({ storedCurrentTabId: 8 })
+		;(sendMessage as any).mockImplementation(async (message: any) => {
+			switch (message.action) {
+				case 'get_tab_info':
+					return {
+						id: 42,
+						windowId: 7,
+						url: 'https://discord.com/channels/1/2',
+						title: 'Discord',
+						status: 'complete',
+					}
+				case 'create_tab_group': return { success: true, groupId: 4 }
+				case 'update_tab_group': return { success: true }
+				default: return { success: true }
+			}
+		})
+		const controller = new TabsController()
+
+		await controller.init('inspect Discord', { targetTabId: 42 })
+
+		expect(controller.currentTabId).toBe(42)
+		expect(await controller.listTabs()).toEqual([
+			expect.objectContaining({ id: 42, windowId: 7, isCurrent: true }),
+		])
+		await expect(controller.switchToTab(8)).rejects.toMatchObject({
+			code: 'DISCORD_TARGET_CHANGED',
+		})
+	})
+
+	it('activates and verifies a frozen cross-window target before and after capture', async () => {
+		const { sendMessage } = installChromeMock({ storedCurrentTabId: 8 })
+		const order: string[] = []
+		;(sendMessage as any).mockImplementation(async (message: any) => {
+			if (message.action === 'get_tab_info') return {
+				id: 42, windowId: 7, url: 'https://discord.com/channels/1/2', title: 'Discord', status: 'complete',
+			}
+			if (message.action === 'create_tab_group') return { success: true, groupId: 4 }
+			if (message.action === 'activate_tab') { order.push('activate:42'); return { success: true } }
+			if (message.action === 'capture_visible_tab') {
+				order.push(`capture:${message.payload.windowId}:${message.payload.tabId}`)
+				return { success: true, dataUrl: 'data:image/png;base64,target' }
+			}
+			return { success: true }
+		})
+		const assertTargetCurrent = vi.fn(async () => { order.push('verify') })
+		const controller = new TabsController()
+		await controller.init('capture Discord', { targetTabId: 42, assertTargetCurrent })
+
+		await controller.captureVisibleTab()
+
+		expect(order).toEqual(['verify', 'activate:42', 'verify', 'capture:7:42', 'verify'])
+		expect(assertTargetCurrent).toHaveBeenCalledTimes(3)
+	})
+
+	it('preserves DISCORD_TARGET_CHANGED when targeted capture detects active-tab drift', async () => {
+		const { sendMessage } = installChromeMock()
+		;(sendMessage as any).mockImplementation(async (message: any) => {
+			if (message.action === 'get_tab_info') return {
+				id: 42, windowId: 7, url: 'https://discord.com/channels/1/2', title: 'Discord', status: 'complete',
+			}
+			if (message.action === 'create_tab_group') return { success: true, groupId: 4 }
+			if (message.action === 'capture_visible_tab') return { error: 'DISCORD_TARGET_CHANGED' }
+			return { success: true }
+		})
+		const controller = new TabsController()
+		await controller.init('capture Discord', { targetTabId: 42, assertTargetCurrent: async () => {} })
+
+		await expect(controller.captureVisibleTab()).rejects.toMatchObject({ code: 'DISCORD_TARGET_CHANGED' })
+	})
+
 	it('backs off reconnects and refreshes tracked tabs after tab event port disconnect', async () => {
 		vi.useFakeTimers()
 		const { ports, set, setWindowTabs } = installChromeMock()

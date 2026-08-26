@@ -43,12 +43,13 @@ export function HistoryDetail({
 			<div className="border-b px-3 py-2 bg-muted/30">
 				<div className="text-[10px] text-muted-foreground uppercase tracking-wide">任务</div>
 				<div className="text-xs font-medium" title={session.task}>
-					{session.task}
+					{session.requiresReentry ? '任务内容未保存（请重新输入）' : session.task}
 				</div>
 				<div className="mt-2 flex items-center gap-2">
 					<button
 						type="button"
 						onClick={() => onRerun(session.task)}
+						disabled={session.requiresReentry}
 						className="flex items-center gap-1 text-[10px] text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
 					>
 						<RotateCcw className="size-3" />

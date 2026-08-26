@@ -13,6 +13,7 @@ import type { UploadFilePayload } from '@page-agent/page-controller'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { MultiPageAgent } from './MultiPageAgent'
+import { type ExtensionAppearanceMode } from './appearance'
 import { DEMO_CONFIG, migrateLegacyEndpoint } from './constants'
 
 /** Language preference: undefined means follow system */
@@ -25,6 +26,7 @@ export interface AdvancedConfig {
 	experimentalIncludeAllTabs?: boolean
 	enableJavascriptExecution?: boolean
 	disableNamedToolChoice?: boolean
+	appearanceMode?: ExtensionAppearanceMode
 }
 
 export interface ExtConfig extends LLMConfig, AdvancedConfig {
@@ -36,6 +38,7 @@ export interface UseAgentResult {
 	history: HistoricalEvent[]
 	activity: AgentActivity | null
 	currentTask: string
+	isCurrentTaskSensitive: () => boolean
 	config: ExtConfig | null
 	execute: (task: string) => Promise<ExecutionResult>
 	stop: () => void
@@ -52,6 +55,7 @@ export function useAgent(options: UseAgentOptions = {}): UseAgentResult {
 	const [history, setHistory] = useState<HistoricalEvent[]>([])
 	const [activity, setActivity] = useState<AgentActivity | null>(null)
 	const [currentTask, setCurrentTask] = useState('')
+	const currentTaskSensitiveRef = useRef(false)
 	const [config, setConfig] = useState<ExtConfig | null>(null)
 
 	useEffect(() => {
@@ -60,6 +64,7 @@ export function useAgent(options: UseAgentOptions = {}): UseAgentResult {
 			const language = (result.language as SupportedLanguage) || undefined
 			const advancedConfig = {
 				experimentalIncludeAllTabs: true,
+				appearanceMode: 'platform' as ExtensionAppearanceMode,
 				...((result.advancedConfig as AdvancedConfig) ?? {}),
 			}
 
@@ -79,7 +84,7 @@ export function useAgent(options: UseAgentOptions = {}): UseAgentResult {
 	useEffect(() => {
 		if (!config) return
 
-		const { systemInstruction, ...agentConfig } = config
+		const { systemInstruction, appearanceMode, ...agentConfig } = config
 		const agent = new MultiPageAgent({
 			...agentConfig,
 			getSelectedUploadFile: options.getSelectedUploadFile,
@@ -92,6 +97,7 @@ export function useAgent(options: UseAgentOptions = {}): UseAgentResult {
 			setStatus(newStatus)
 			if (newStatus !== 'running') {
 				setActivity(null)
+				currentTaskSensitiveRef.current = agent.hasSensitiveDiscordMutation
 			}
 		}
 
@@ -121,6 +127,7 @@ export function useAgent(options: UseAgentOptions = {}): UseAgentResult {
 		if (!agent) throw new Error('Agent not initialized')
 
 		setCurrentTask(task)
+		currentTaskSensitiveRef.current = false
 		setHistory([])
 		return agent.execute(task)
 	}, [])
@@ -128,6 +135,11 @@ export function useAgent(options: UseAgentOptions = {}): UseAgentResult {
 	const stop = useCallback(() => {
 		agentRef.current?.stop()
 	}, [])
+
+	const isCurrentTaskSensitive = useCallback(
+		() => currentTaskSensitiveRef.current,
+		[]
+	)
 
 	const configure = useCallback(
 		async ({
@@ -138,6 +150,7 @@ export function useAgent(options: UseAgentOptions = {}): UseAgentResult {
 			experimentalIncludeAllTabs,
 			enableJavascriptExecution,
 			disableNamedToolChoice,
+			appearanceMode,
 			...llmConfig
 		}: ExtConfig) => {
 			await chrome.storage.local.set({ llmConfig })
@@ -153,6 +166,7 @@ export function useAgent(options: UseAgentOptions = {}): UseAgentResult {
 				experimentalIncludeAllTabs,
 				enableJavascriptExecution,
 				disableNamedToolChoice,
+				appearanceMode,
 			}
 			await chrome.storage.local.set({ advancedConfig })
 			setConfig({ ...llmConfig, ...advancedConfig, language })
@@ -165,6 +179,7 @@ export function useAgent(options: UseAgentOptions = {}): UseAgentResult {
 		history,
 		activity,
 		currentTask,
+		isCurrentTaskSensitive,
 		config,
 		execute,
 		stop,

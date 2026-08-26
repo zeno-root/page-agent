@@ -63,7 +63,14 @@ export default defineConfig({
 			default_path: 'sidepanel/index.html',
 		},
 		externally_connectable: {
-			matches: ['http://localhost/*'],
+			matches: [
+				'http://localhost:4800/*',
+				'http://127.0.0.1:4800/*',
+				'https://dev.indofun.ai/*',
+				'https://beta.indofun.ai/*',
+				'https://indofun.ai/*',
+				'https://www.indofun.ai/*',
+			],
 		},
 	},
 })

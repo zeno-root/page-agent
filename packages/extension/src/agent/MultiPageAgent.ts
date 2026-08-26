@@ -3,8 +3,14 @@ import type { UploadFilePayload } from '@page-agent/page-controller'
 
 import { RemotePageController } from './RemotePageController'
 import { TabsController } from './TabsController'
+import { withExtensionBackgroundFetch } from './backgroundFetch'
 import SYSTEM_PROMPT from './system_prompt.md?raw'
 import { createTabTools } from './tabTools'
+import {
+	activateDiscordConfirmationGate,
+	DiscordConfirmationGate,
+	type DiscordRiskConfirmation,
+} from './discord/DiscordConfirmationGate'
 
 /** Detect user language from browser settings */
 function detectLanguage(): 'en-US' | 'zh-CN' {
@@ -17,6 +23,101 @@ interface MultiPageAgentConfig extends AgentConfig {
 	experimentalIncludeAllTabs?: boolean
 	enableJavascriptExecution?: boolean
 	getSelectedUploadFile?: () => UploadFilePayload | null
+	discordConnectionId?: string | null
+	targetTabId?: number
+}
+
+export interface DiscordTaskContext {
+	discordConnectionId: string | null
+	targetTabId: number
+}
+
+interface DiscordTargetSnapshot {
+	tabId: number
+	origin: string
+	username?: string | null
+	displayName?: string | null
+	avatarUrl?: string | null
+	loginState?: string
+}
+
+type DiscordSnapshotReader = (tabId: number) => Promise<DiscordTargetSnapshot | null>
+
+export class DiscordTaskTargetBinding {
+	readonly context: DiscordTaskContext
+	private frozenSnapshot: DiscordTargetSnapshot | null = null
+
+	constructor(context: DiscordTaskContext, private readonly getSnapshot: DiscordSnapshotReader) {
+		this.context = Object.freeze({
+			discordConnectionId: context.discordConnectionId,
+			targetTabId: context.targetTabId,
+		})
+	}
+
+	async freeze(): Promise<void> {
+		const snapshot = await this.getSnapshot(this.context.targetTabId)
+		if (!isValidDiscordTargetSnapshot(snapshot, this.context.targetTabId)) throw targetChangedError()
+		this.frozenSnapshot = { ...snapshot }
+	}
+
+	async assertCurrent(): Promise<void> {
+		if (!this.frozenSnapshot) throw targetChangedError()
+		const current = await this.getSnapshot(this.context.targetTabId)
+		if (!isValidDiscordTargetSnapshot(current, this.context.targetTabId)) throw targetChangedError()
+		for (const key of ['tabId', 'origin', 'username', 'displayName', 'avatarUrl', 'loginState'] as const) {
+			if (targetIdentityValue(current, key) !== targetIdentityValue(this.frozenSnapshot, key)) {
+				throw targetChangedError()
+			}
+		}
+	}
+}
+
+function targetIdentityValue(
+	snapshot: DiscordTargetSnapshot,
+	key: 'tabId' | 'origin' | 'username' | 'displayName' | 'avatarUrl' | 'loginState'
+): string | number | null {
+	const value = snapshot[key]
+	if (key === 'username' || key === 'displayName') {
+		return typeof value === 'string' ? value.trim().toLowerCase() : null
+	}
+	if (key === 'avatarUrl' && typeof value === 'string') {
+		try {
+			const url = new URL(value)
+			return `${url.origin}${url.pathname}`
+		} catch {
+			return null
+		}
+	}
+	return value ?? null
+}
+
+function isValidDiscordTargetSnapshot(
+	snapshot: DiscordTargetSnapshot | null,
+	tabId: number
+): snapshot is DiscordTargetSnapshot {
+	if (!snapshot || snapshot.tabId !== tabId) return false
+	try {
+		const origin = new URL(snapshot.origin)
+		return origin.origin === snapshot.origin && origin.protocol === 'https:' &&
+			(origin.hostname === 'discord.com' || origin.hostname.endsWith('.discord.com'))
+	} catch {
+		return false
+	}
+}
+
+function targetChangedError(): Error & { code: string } {
+	const error = new Error('DISCORD_TARGET_CHANGED') as Error & { code: string }
+	error.code = 'DISCORD_TARGET_CHANGED'
+	return error
+}
+
+async function readDiscordTargetSnapshot(tabId: number): Promise<DiscordTargetSnapshot | null> {
+	try {
+		const response = await chrome.runtime.sendMessage({ type: 'DISCORD_TARGET_SNAPSHOT_V1', tabId })
+		return response?.success === true ? response.snapshot : null
+	} catch {
+		return null
+	}
 }
 
 /**
@@ -25,13 +126,44 @@ interface MultiPageAgentConfig extends AgentConfig {
  * - can be used from a side panel or a content script
  */
 export class MultiPageAgent extends PageAgentCore {
+	private readonly remotePageController: RemotePageController
+
 	constructor(config: MultiPageAgentConfig) {
 		// multi page controller
 		const tabsController = new TabsController()
+		const confirmationGate = new DiscordConfirmationGate()
+		let activeTaskId = ''
+		let deactivateConfirmationGate: (() => void) | null = null
+		const targetBinding = Number.isInteger(config.targetTabId)
+			? new DiscordTaskTargetBinding({
+				discordConnectionId: typeof config.discordConnectionId === 'string'
+					? config.discordConnectionId
+					: null,
+				targetTabId: Number(config.targetTabId),
+			}, readDiscordTargetSnapshot)
+			: null
 		const pageController = new RemotePageController(tabsController, {
 			getSelectedUploadFile: config.getSelectedUploadFile,
+			discordConfirmation: {
+				gate: confirmationGate,
+				getTaskContext: () => activeTaskId
+					? {
+						taskId: activeTaskId,
+						connectionId: typeof config.discordConnectionId === 'string'
+							? config.discordConnectionId
+							: null,
+						tabId: Number.isInteger(config.targetTabId)
+							? Number(config.targetTabId)
+							: Number(tabsController.currentTabId),
+					}
+					: null,
+				onConfirmationRequired: emitDiscordConfirmationRequired,
+				assertTargetCurrent: targetBinding ? () => targetBinding.assertCurrent() : undefined,
+			},
 		})
-		const customTools = createTabTools(tabsController)
+		const customTools = createTabTools(tabsController, {
+			sendDiscordDirectMessage: (input) => pageController.sendDiscordDirectMessage(input),
+		})
 
 		// system prompt - auto-detect language if not specified
 		const language = config.language ?? detectLanguage()
@@ -57,14 +189,23 @@ export class MultiPageAgent extends PageAgentCore {
 		let heartBeatInterval: number | null = null
 
 		super({
-			...config,
+			...withExtensionBackgroundFetch(config),
 			experimentalScriptExecutionTool: Boolean(config.enableJavascriptExecution),
 			pageController: pageController as any,
 			customTools: customTools,
 			customSystemPrompt: systemPrompt,
 
 			onBeforeTask: async (agent) => {
-				await tabsController.init(agent.task, { includeInitialTab, experimentalIncludeAllTabs })
+				pageController.resetSensitiveDiscordMutation()
+				activeTaskId = agent.taskId
+				deactivateConfirmationGate = activateDiscordConfirmationGate(confirmationGate)
+				await targetBinding?.freeze()
+				await tabsController.init(agent.task, {
+					includeInitialTab,
+					experimentalIncludeAllTabs,
+					targetTabId: targetBinding?.context.targetTabId,
+					assertTargetCurrent: targetBinding ? () => targetBinding.assertCurrent() : undefined,
+				})
 				const selectedUploadFile = config.getSelectedUploadFile?.()
 				if (selectedUploadFile) {
 					agent.pushObservation(
@@ -74,12 +215,25 @@ export class MultiPageAgent extends PageAgentCore {
 			},
 
 			onBeforeStep: async (agent) => {
+				await targetBinding?.assertCurrent()
+				if (targetBinding && tabsController.currentTabId !== targetBinding.context.targetTabId) {
+					throw targetChangedError()
+				}
 				if (!tabsController.currentTabId) return
 				// make sure the current tab is loaded before the step starts
 				await tabsController.waitUntilTabLoaded(tabsController.currentTabId!)
 			},
 
+			onAfterTask: async (agent) => {
+				confirmationGate?.revokeTask(agent.taskId)
+				activeTaskId = ''
+			},
+
 			onDispose: () => {
+				if (activeTaskId) confirmationGate?.revokeTask(activeTaskId)
+				activeTaskId = ''
+				deactivateConfirmationGate?.()
+				deactivateConfirmationGate = null
 				if (heartBeatInterval) {
 					clearInterval(heartBeatInterval)
 					heartBeatInterval = null
@@ -89,6 +243,7 @@ export class MultiPageAgent extends PageAgentCore {
 				tabsController.dispose()
 			},
 		})
+		this.remotePageController = pageController
 
 		this.addEventListener('statuschange', () => {
 			const running = this.status === 'running'
@@ -103,6 +258,20 @@ export class MultiPageAgent extends PageAgentCore {
 			}
 
 			chrome.storage.local.set({ isAgentRunning: running }).catch(console.error)
+			if (!running && activeTaskId) {
+				confirmationGate?.revokeTask(activeTaskId)
+				activeTaskId = ''
+			}
 		})
 	}
+
+	get hasSensitiveDiscordMutation(): boolean {
+		return this.remotePageController.hasSensitiveDiscordMutation
+	}
+}
+
+export const DISCORD_CONFIRMATION_REQUIRED_EVENT = 'page-agent-discord-confirmation-required'
+
+function emitDiscordConfirmationRequired(confirmation: DiscordRiskConfirmation): void {
+	window.dispatchEvent(new CustomEvent(DISCORD_CONFIRMATION_REQUIRED_EVENT, { detail: confirmation }))
 }
